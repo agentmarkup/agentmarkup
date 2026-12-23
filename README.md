@@ -87,7 +87,7 @@ On build, the adapters can:
 - emit optional `/.well-known/agent-card.json` for existing A2A services
 - emit `llms.txt`
 - emit optional `llms-full.txt` with inlined same-site markdown context
-- inject the homepage `llms.txt` discovery link automatically
+- add an `llms.txt` discovery link to emitted HTML when the manifest is configured or already present
 - inject JSON-LD into generated HTML
 - validate JSON-LD already present in page HTML
 - emit page-level `.md` mirrors from final HTML output when a cleaner agent-facing fetch path is useful
@@ -95,13 +95,15 @@ On build, the adapters can:
 - patch or create `_headers`, or merge server header rules, with the `Content-Signal` header and canonical `Link` headers for markdown mirrors
 - report deterministic validation warnings and errors in the terminal, including markdown alternate-link and mirror-coverage issues
 
-By default, agentmarkup coexists with existing machine-readable assets. If a site already has a curated `llms.txt`, matching crawler rules, or hand-authored JSON-LD for a schema type, those are preserved unless you explicitly opt into replacement.
+The build preserves curated `llms.txt` files and matching crawler rules by default. Set `llmsTxt.replaceExisting` to regenerate the manifest. The adapters skip schema types already present on a page. Setting `jsonLd.replaceExistingTypes` injects the configured schemas alongside the existing scripts, which can create duplicates.
 
 Optional A2A Agent Card support is intentionally narrow. If you already run a real A2A-compatible agent service, agentmarkup can emit a static `/.well-known/agent-card.json` discovery file for that service from the same build pipeline. It does not implement the A2A runtime protocol or agent server itself. When you enable `agentCard`, provide a `version`, at least one `supportedInterfaces` entry, and a non-empty description through either the top-level `description` or `agentCard.description`.
 
 Markdown mirrors are optional. They are usually most useful for thin, noisy, or client-rendered HTML where the raw page is a poor fetch target for agents. When enabled, same-site page entries in `llms.txt` default to the generated `.md` URLs so cold agents discover the cleaner fetch path first. Set `llmsTxt.preferMarkdownMirrors: false` if you want `llms.txt` to keep pointing at HTML routes instead.
 
-If your site already has a custom prerender or post-build step, `@agentmarkup/core` exposes reusable `llms.txt`, JSON-LD, and `robots.txt` helpers so you can keep one final output pipeline instead of duplicating that logic.
+For a site mounted at `https://example.com/docs/`, use that full URL as `site`. Keep page paths relative to the output directory. With mirrors enabled, `/` maps to `/docs/index.md` and `/guide/#start` maps to `/docs/guide.md#start`. The file on disk is `guide.md`. In Next.js, also set `basePath` to `/docs`.
+
+If you own the final prerender step, use the [Node processor](./packages/core/README.md#process-a-static-directory) from `@agentmarkup/core/node` to process a directory in one pass. The main `@agentmarkup/core` entry contains the browser-safe generators and validators.
 
 `@agentmarkup/vite` is best when Vite owns the final HTML files. Meta-frameworks that render or prerender final HTML after Vite's build phases may still benefit from `llms.txt` and `robots.txt`, but they usually need either `@agentmarkup/core` in the final output step or a dedicated adapter to guarantee JSON-LD reaches the deployed HTML.
 
@@ -109,7 +111,7 @@ If your site already has a custom prerender or post-build step, `@agentmarkup/co
 
 `@agentmarkup/nuxt` is best when Nuxt prerenders your pages (`nuxt generate` or `prerender: true`). It hooks Nitro after prerendering and processes the emitted `.output/public` HTML. Fully dynamic SSR routes that never emit build-time HTML are not patched automatically; use the re-exported `@agentmarkup/core` helpers in app code for those.
 
-`@agentmarkup/cli` is framework-agnostic: point it at any built static output directory (`agentmarkup generate ./dist`) to run the same pipeline without an adapter, or use `agentmarkup check ./dist` as a CI gate that fails on machine-readability errors. Useful for static site generators without a dedicated adapter and for validating already-deployed output.
+`@agentmarkup/cli` runs the pipeline over an existing directory with `agentmarkup generate ./dist`. Run `agentmarkup check ./dist` after the build to validate the files without changing them. Add `--strict` to fail on warnings such as a missing configured JSON-LD type, a missing mirror or a mismatched crawler policy.
 
 ## Current Features
 
@@ -138,6 +140,7 @@ pnpm lint
 pnpm test
 pnpm typecheck
 pnpm build
+pnpm -C website verify:seo
 ```
 
 Package details live in [packages/vite/README.md](./packages/vite/README.md), [packages/astro/README.md](./packages/astro/README.md), [packages/next/README.md](./packages/next/README.md), [packages/cli/README.md](./packages/cli/README.md), [packages/nuxt/README.md](./packages/nuxt/README.md), [packages/audit/README.md](./packages/audit/README.md), and [packages/core/README.md](./packages/core/README.md).

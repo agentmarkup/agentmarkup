@@ -97,7 +97,7 @@ export default defineConfig({
 - Generates optional `/.well-known/agent-card.json` for existing A2A services
 - Generates `/llms.txt` from config
 - Generates optional `/llms-full.txt` with inlined same-site markdown content
-- Injects the homepage `llms.txt` discovery link automatically
+- Adds the `llms.txt` discovery link to HTML pages when a manifest is configured or available in the public directory
 - Injects JSON-LD into built HTML pages
 - Validates JSON-LD already present in page HTML
 - Generates `.md` mirrors from the final HTML output when a cleaner agent-facing fetch path is useful
@@ -108,9 +108,11 @@ export default defineConfig({
 - Warns when markdown alternate links or `llms.txt` mirror coverage drift out of sync
 - Exposes the same generators and validators for custom prerender or post-build scripts
 
-If the page already contains JSON-LD for a schema type, or the site already ships a curated `llms.txt` or matching crawler rules, the adapter preserves those by default. Set `llmsTxt.replaceExisting` or `jsonLd.replaceExistingTypes` only when you want Vite output to replace existing assets.
+The build preserves curated `llms.txt` files and matching crawler rules by default. Set `llmsTxt.replaceExisting` to regenerate the manifest. The adapter skips schema types already present on a page. Setting `jsonLd.replaceExistingTypes` injects the configured schemas alongside the existing scripts, which can create duplicates.
 
-Markdown mirrors are optional. They are usually most useful for thin, noisy, or client-rendered HTML where the raw page is a weak fetch target for agents. Use `markdownPages.exclude` for pages that exist but are not content an agent should fetch: mirroring a `404` page publishes a `/404.md` that answers 200 with "not found" text and canonicalises to a URL that 404s. Excluded pages get no `.md` file, no `text/markdown` alternate link, no canonical `Link` header, no markdown URL in `llms.txt`, and no "missing mirror" warning. The generated `.md` files stay directly fetchable for agents, while their `_headers` entries point search engines back at the HTML page as canonical. Existing files are still preserved unless you opt into replacement with `markdownPages.replaceExisting` or `contentSignalHeaders.replaceExisting`.
+Markdown mirrors are optional. They work best for thin, noisy or client-rendered HTML. Add a `404` page to `markdownPages.exclude` to avoid publishing a `/404.md` that returns a successful response with a “not found” message. Excluded pages get no generated mirror, alternate link, canonical header, Markdown URL in `llms.txt` or missing-mirror warning.
+
+Set `markdownPages.replaceExisting` to regenerate curated mirrors. In `_headers`, agentmarkup updates its marked blocks and preserves rules outside them.
 
 `llmsTxt.whenToUse` takes a short list of the concrete jobs your site is right for, rendered as a labelled bullet list in the free-form part of `llms.txt` before the first `##` section. It tells an agent when to reach for you, which a list of links does not. Be specific about the tasks, and say what the site is not for.
 
@@ -120,7 +122,9 @@ Enable `llmsFullTxt` when you want a richer companion file for agents that can c
 
 Enable `agentCard` when you already run a real A2A-compatible agent service and want this build to publish its discovery file at `/.well-known/agent-card.json`. agentmarkup only emits and validates the static Agent Card. It does not implement the A2A runtime server or transport endpoints for you. When enabled, provide a `version`, at least one `supportedInterfaces` entry, and a non-empty description through either the top-level `description` or `agentCard.description`.
 
-The adapter assumes Vite controls the final HTML output. If a framework does an additional server-render or prerender pass after Vite finishes, use `@agentmarkup/core` in that final step or reach for a dedicated adapter instead of assuming JSON-LD injection will carry through automatically.
+If a later `writeBundle` hook replaces HTML, regenerate any affected mirrors there. Once the files are on disk, the adapter checks final HTML and mirror coverage and rebuilds a generated `llms-full.txt` from the final Markdown. It preserves a curated full manifest by default. With `build.write: false`, validation uses the in-memory bundle.
+
+For a separate prerender step after Vite exits, use `@agentmarkup/core/node` in that final step or use the framework adapter that owns the HTML.
 
 ## Presets
 
@@ -161,6 +165,7 @@ const llms = generateLlmsTxt({
   },
 });
 
+const existingRobotsTxt = 'User-agent: *\nAllow: /\n';
 const robots = patchRobotsTxt(existingRobotsTxt, {
   GPTBot: 'allow',
   ClaudeBot: 'allow',
@@ -184,7 +189,7 @@ const robotsIssues = validateRobotsTxt(robots, {
 
   ✓ llms.txt generated (6 entries, 2 sections)
   ✓ llms-full.txt generated (6 inlined entries)
-  ✓ JSON-LD injected into 1 pages
+  ✓ JSON-LD injected into 1 page
   ✓ Markdown pages generated (6 files)
   ✓ _headers generated with markdown canonicals (6 files)
   ✓ robots.txt patched (5 AI crawlers configured)

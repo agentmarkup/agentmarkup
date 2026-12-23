@@ -21,16 +21,16 @@ Ask only for preferences that cannot be discovered from the repo. Use these defa
 - `pages`: Add page-level schemas only for pages whose content supports the schema, such as `article`, `faqPage`, `product`, or `offer`.
 - `validation.warnOnMissingSchema`: Enable when the user wants the build to surface missing structured-data coverage.
 
-## Replacement Flags
+## Replacing existing content
 
-Only set these after explicit user approval:
+Ask before using any of these flags to regenerate curated files.
 
 - `llmsTxt.replaceExisting`
 - `llmsFullTxt.replaceExisting`
 - `markdownPages.replaceExisting`
-- `contentSignalHeaders.replaceExisting`
-- `jsonLd.replaceExistingTypes`
 - `agentCard.replaceExisting`
+
+The build updates marked `_headers` blocks and preserves unmanaged rules. `contentSignalHeaders.replaceExisting` has no effect on that behavior. Ask before enabling `jsonLd.replaceExistingTypes`. It adds configured schemas alongside existing scripts and can produce duplicate types.
 
 ## A2A Agent Card
 

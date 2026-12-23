@@ -102,10 +102,18 @@ function AiCrawlers() {
         <section>
           <h2>Conflict detection</h2>
           <p>
-            If your existing robots.txt has a <code>User-agent: *</code> with <code>Disallow: /</code>, and you configure a crawler to be allowed, agentmarkup warns you about the conflict during build. A broad disallow rule overrides specific allow rules for most crawlers.
+            A crawler uses the groups that name it. It falls back to{' '}
+            <code>User-agent: *</code> only when no group matches its name.
+            For example, a group that explicitly allows GPTBot at{' '}
+            <code>/</code> can coexist with a wildcard group that blocks other
+            crawlers. See the <a href="https://www.rfc-editor.org/rfc/rfc9309.html#section-2.2.1">group matching rules in RFC 9309</a>.
           </p>
           <p>
-            This validation catches a common mistake: you intend to allow GPTBot but your existing robots.txt blocks all bots. Without this check, your allow directive would have no effect.
+            Before patching, agentmarkup warns when existing rules block the
+            root for a crawler you configured to allow. It keeps matching
+            hand-written rules and adds only missing directives. To check the
+            result, run <code>agentmarkup check ./dist --strict</code> with
+            the same config. The check includes the managed block.
           </p>
         </section>
 

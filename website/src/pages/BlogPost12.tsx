@@ -92,8 +92,10 @@ function CliGuide() {
           </p>
           <CodeBlock code={ciExample} />
           <p>
-            Use <code>--strict</code> to also fail on warnings (for example a configured artifact that
-            never got generated).
+            Use <code>--strict</code> to fail on warnings too. For example, if
+            the build drops a configured JSON-LD type, omits a mirror for an
+            unlisted page or changes a crawler rule, the check reports the
+            mismatch and exits with code 1. Excluded pages need no mirror.
           </p>
         </section>
 

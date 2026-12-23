@@ -168,7 +168,7 @@ function LlmsTxt() {
         <section>
           <h2>Generated output</h2>
           <p>
-            The plugin outputs a spec-compliant <code>/llms.txt</code> file in your build directory:
+            The plugin writes <code>llms.txt</code> at the root of your build directory.
           </p>
           <CodeBlock code={output} />
           <p>
@@ -178,6 +178,13 @@ function LlmsTxt() {
             path first. Set <code>llmsTxt.preferMarkdownMirrors</code> to{' '}
             <code>false</code> if your raw HTML is already substantial and you
             want <code>llms.txt</code> to keep pointing at HTML routes.
+          </p>
+          <p>
+            For a site mounted at <code>https://example.com/docs/</code>, set{' '}
+            <code>site</code> to that full URL. With mirrors enabled, the
+            homepage links to <code>/docs/index.md</code>. An entry for{' '}
+            <code>/guide/#start</code> points to <code>/docs/guide.md#start</code>.
+            The file on disk is <code>guide.md</code>.
           </p>
         </section>
 
@@ -199,8 +206,9 @@ function LlmsTxt() {
           <p>
             agentmarkup validates your <code>llms.txt</code> and{' '}
             <code>llms-full.txt</code> output at build time. It checks that the
-            files start with an H1 heading, have at least one section, and that
-            all links have valid titles and URLs. If markdown mirrors are
+            files start with an H1 heading and have at least one section.
+            It flags empty link titles and destinations, and skips examples in
+            inline code and fenced code blocks. If markdown mirrors are
             enabled, it also warns when <code>llms.txt</code> points to a
             markdown URL that was never emitted.
           </p>

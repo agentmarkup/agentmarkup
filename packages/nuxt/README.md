@@ -34,16 +34,20 @@ The module runs after Nitro finishes prerendering (the `nuxt generate` / `preren
 
 - Generates `llms.txt` (and optional `llms-full.txt`) from your config.
 - Generates content-centric markdown mirrors (`.md`) for prerendered pages, with canonical `Link` headers in `_headers`.
-- Injects an `llms.txt` discovery link and a `text/markdown` alternate link into each page `<head>`.
+- Adds a discovery link when `llms.txt` is configured or already present, and a `text/markdown` alternate link for each page selected for mirroring.
 - Injects gap-aware JSON-LD (only types not already present on the page).
 - Adds AI-crawler rules to `robots.txt`, including the canonical `Content-Signal` policy alongside them, plus the optional `Content-Signal` `_headers` header.
 - Runs deterministic validation and prints a build-time report.
 
 `llmsTxt.whenToUse` takes a short list of the concrete jobs your site is right for, rendered as a labelled bullet list in the free-form part of `llms.txt` before the first `##` section. It tells an agent when to reach for you, which a list of links does not. Be specific about the tasks, and say what the site is not for.
 
-Existing curated `llms.txt`, `robots.txt` rules, and page JSON-LD are **preserved by default** — the module only fills gaps. Opt into replacement per feature (`llmsTxt.replaceExisting`, `markdownPages.replaceExisting`, `jsonLd.replaceExistingTypes`, etc.). Use `markdownPages.exclude` to skip mirroring pages that are not agent-fetchable content, such as a `404` page.
+The build preserves curated `llms.txt` files, Markdown mirrors, crawler rules and page JSON-LD by default. Use `llmsTxt.replaceExisting` or `markdownPages.replaceExisting` to regenerate those files. Setting `jsonLd.replaceExistingTypes` adds configured schemas even when their types already exist, leaving the original scripts in place. Use `markdownPages.exclude` to skip pages such as a `404` page.
 
 ## Scope
+
+For a site deployed under `/docs/`, set the module's `site` to `https://example.com/docs/`. Keep page paths and exclusions relative to the prerender output. With mirrors enabled, `guide/index.html` produces `guide.md` and advertises `/docs/guide.md`.
+
+To check the finished directory in CI, install `@agentmarkup/cli` and run `agentmarkup check .output/public --config ./agentmarkup.config.mjs --strict`. Export the same agentmarkup options from that file that you pass to the Nuxt module.
 
 `@agentmarkup/nuxt` processes **prerendered / `nuxt generate` output**. Fully dynamic SSR routes that never emit build-time HTML are not patched automatically — use the re-exported [`@agentmarkup/core`](https://www.npmjs.com/package/@agentmarkup/core) helpers inside app code (e.g. a route handler) for those.
 

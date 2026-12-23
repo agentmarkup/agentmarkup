@@ -98,7 +98,7 @@ export default withAgentmarkup(
 - Generates optional `/.well-known/agent-card.json` for existing A2A services
 - Generates `/llms.txt` from config
 - Generates optional `/llms-full.txt` with inlined same-site markdown content
-- Injects the homepage `llms.txt` discovery link automatically into emitted HTML pages
+- Adds a discovery link to emitted HTML pages when `llms.txt` is configured or already present
 - Injects JSON-LD into emitted HTML pages
 - Validates JSON-LD already present in emitted HTML
 - Generates `.md` mirrors from the final exported or prerendered HTML output when a cleaner agent-facing fetch path is useful
@@ -110,7 +110,7 @@ export default withAgentmarkup(
 - Warns when markdown alternate links or `llms.txt` mirror coverage drift out of sync
 - Re-exports `@agentmarkup/core` helpers for custom pipeline steps or dynamic-route integration
 
-By default, the Next adapter coexists with existing machine-readable assets. If a page already contains JSON-LD for a schema type, or the site already ships a curated `llms.txt` or matching crawler rules, those are preserved unless you opt into replacement.
+The build preserves curated `llms.txt` files and matching crawler rules by default. Set `llmsTxt.replaceExisting` to regenerate the manifest. The adapter skips schema types already present on a page. Setting `jsonLd.replaceExistingTypes` injects the configured schemas alongside the existing scripts, which can create duplicates.
 
 Important: `@agentmarkup/next` is a final-output adapter. It works best where Next emits build-time HTML that can be patched or post-processed. If a route is fully dynamic SSR and Next does not emit an HTML file for it during build, use the re-exported `@agentmarkup/core` helpers directly inside your layout or page code for that route.
 
@@ -125,6 +125,10 @@ Enable `llmsFullTxt` when you want a richer companion file for agents that can c
 Enable `agentCard` when you already run a real A2A-compatible agent service and want Next builds to publish its discovery file at `/.well-known/agent-card.json`. agentmarkup only emits and validates the static Agent Card. It does not implement the A2A runtime server or transport endpoints for you. When enabled, provide a `version`, at least one `supportedInterfaces` entry, and a non-empty description through either the top-level `description` or `agentCard.description`.
 
 ## Scope Notes
+
+For a site served under `/docs`, set Next's `basePath` to `/docs` and the agentmarkup `site` to `https://example.com/docs/`. Use output-relative page paths such as `/guide`. Static export advertises `/docs/llms.txt` and, with mirrors enabled, `/docs/guide.md`. The default Content-Signal rule for this export applies to `/docs/*`.
+
+The package entry re-exports core helpers such as `generateJsonLdTags` and the Next adapter types, including `NextAdapterLike`. For client-side code import browser-safe helpers directly from `@agentmarkup/core`.
 
 - Static export gets the full file-emission flow: HTML patching, markdown mirrors, `llms.txt`, `llms-full.txt`, `robots.txt`, and `_headers`.
 - Server deployments still get generated root assets plus merged `headers()` rules for `Content-Signal` and markdown canonicals.

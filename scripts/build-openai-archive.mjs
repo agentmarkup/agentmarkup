@@ -35,7 +35,7 @@ const INTERFACE = {
     'agentmarkup generates the machine-readable layer of a website at build time: llms.txt, JSON-LD structured data, markdown mirrors, AI-crawler robots.txt rules and Content-Signal headers, then validates what the build actually produced. ' +
     'It works out which layer owns your final HTML and installs the matching adapter rather than guessing from what is already in package.json: Vite, Astro, Next or Nuxt, plus a framework-agnostic CLI for any other directory of built HTML, and core helpers for custom pipelines and dynamic SSR routes. ' +
     'Inspecting your repo is read-only. Before installing a package, writing config, running a build, or making an outbound request to a deployed site, it stops and presents a single plan naming the package, every file that would change, and the exact commands. ' +
-    'Validation is deterministic: a missing required field is an error, a missing recommended field is a warning. There is no score, grade or percentage. Existing curated llms.txt, robots.txt, _headers and JSON-LD are preserved unless you explicitly opt into replacement. ' +
+    'Build validation reports errors and warnings. The optional live audit can report the published agent-readiness score. The build preserves curated llms.txt and existing JSON-LD types by default and updates managed blocks in robots.txt and _headers. ' +
     'Open source and MIT licensed.',
   developerName: 'Anima Felix',
   category: 'Developer Tools',

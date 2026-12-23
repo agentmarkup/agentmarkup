@@ -4,17 +4,20 @@ Thanks for contributing to `agentmarkup`.
 
 ## Development Setup
 
+Use the Node.js version in `.node-version` and the pnpm version pinned in `package.json`.
+
 ```bash
 pnpm install
 pnpm lint
 pnpm test
 pnpm typecheck
 pnpm build
+pnpm -C website verify:seo
 ```
 
 ## Repo Layout
 
-- `packages/core` contains the framework-agnostic engine.
+- `packages/core` contains the framework-agnostic engine. Keep its main entry browser-safe. The Node-only `@agentmarkup/core/node` entry provides `processStaticOutput` for Astro, Nuxt and the CLI.
 - `packages/vite` contains the publishable `@agentmarkup/vite` adapter.
 - `packages/astro` contains the publishable `@agentmarkup/astro` adapter.
 - `packages/next` contains the publishable `@agentmarkup/next` adapter.
@@ -31,13 +34,15 @@ pnpm build
 
 - Keep public docs limited to shipped behavior.
 - Add or update tests for behavior changes.
+- When changing public exports, test the compiled package as a consumer. The Next test script builds both entries before checking that every core export reaches the public entry.
+- Test repeated generation with existing assets, and check that validation and dry runs leave the output unchanged.
 - Prefer build-time, deterministic behavior over runtime heuristics.
 - Keep root workspace checks green before opening a commit or PR.
 - Pull requests run the same clean install, test, typecheck, lint, build, SEO, and dependency-audit gates in GitHub Actions.
 
 ## Public vs Internal Docs
 
-- Public docs live in `README.md` and this file.
+- Public documentation lives in the root and package READMEs, this file and the website guides. Update the relevant examples together when behavior changes.
 - Internal planning and tool-specific workflow notes stay out of git.
 
 ## Website Deployment

@@ -70,7 +70,7 @@ function Audit() {
               </tr>
               <tr>
                 <th scope="row"><strong>robots.txt</strong></th>
-                <td>Detects whether the crawlers you likely want are shadowed by a wildcard <code>Disallow</code>, and whether a canonical Content-Signal policy is present.</td>
+                <td>Checks each crawler’s access to <code>/</code>, including rules in the agentmarkup block. Uses the wildcard group when no named group matches. Also checks for a Content-Signal policy.</td>
               </tr>
               <tr>
                 <th scope="row"><strong>llms.txt</strong></th>

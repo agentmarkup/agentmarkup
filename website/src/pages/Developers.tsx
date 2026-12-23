@@ -26,7 +26,8 @@ function Developers() {
             <li>
               <code>@agentmarkup/cli</code> runs the same pipeline over any
               built static output and gates a CI job with{' '}
-              <code>agentmarkup check ./dist</code>.
+              <code>agentmarkup check ./dist</code>. Add <code>--strict</code>{' '}
+              to fail on warnings as well as errors.
             </li>
             <li>
               <code>@agentmarkup/audit</code> fetches a live URL as each major
@@ -34,8 +35,11 @@ function Developers() {
               <code>npx @agentmarkup/audit https://example.com</code>.
             </li>
             <li>
-              <code>@agentmarkup/core</code> exposes the generators and
-              validators for custom prerender pipelines.
+              <code>@agentmarkup/core</code> exposes browser-safe generators
+              and validators. In a Node.js build script, import{' '}
+              <code>processStaticOutput</code> from{' '}
+              <code>@agentmarkup/core/node</code> to generate, preview or
+              check the files in a static output directory.
             </li>
           </ul>
           <p>

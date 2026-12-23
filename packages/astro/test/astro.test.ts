@@ -73,7 +73,7 @@ describe('@agentmarkup/astro', () => {
     await build();
     const report = log.mock.calls.flat().join('\n');
     expect(report).toContain('No issues found');
-    expect(report).toMatch(/Markdown pages generated \(1 files?\)/);
+    expect(report).toContain('Markdown pages generated (1 file)');
     expect(await readFile(join(root, 'dist/_headers'), 'utf8')).toContain('/docs/index.md\n');
   });
 

@@ -161,6 +161,14 @@ function JsonLd() {
           <p>
             Every schema is validated during build. Missing required fields produce errors. Missing recommended fields produce warnings. You see exactly what needs fixing in your terminal before deploying.
           </p>
+          <p>
+            By default, agentmarkup skips a schema type that already appears on
+            the page, including inside an array or <code>@graph</code>. Run{' '}
+            <code>agentmarkup check ./dist --strict</code> with the same config
+            to catch missing types. A page that already contains{' '}
+            <code>Organization</code> can still be missing its configured{' '}
+            <code>Product</code> schema.
+          </p>
           <ul>
             <li><strong>Required field errors:</strong> Product without <code>name</code>, Article without <code>headline</code></li>
             <li><strong>Recommended field warnings:</strong> Organization without <code>logo</code>, Product without <code>sku</code></li>

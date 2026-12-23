@@ -7,6 +7,10 @@ const RED = '\x1b[31m';
 const BOLD = '\x1b[1m';
 const DIM = '\x1b[2m';
 
+function countLabel(count: number, singular: string, plural = singular + 's'): string {
+  return `${count} ${count === 1 ? singular : plural}`;
+}
+
 export function printReport(opts: {
   label?: string;
   agentCardStatus?: 'generated' | 'preserved' | 'none';
@@ -59,7 +63,7 @@ export function printReport(opts: {
 
   if (llmsTxtStatus === 'generated' && llmsTxtEntries > 0) {
     console.log(
-      `  ${GREEN}✓${RESET} llms.txt generated (${llmsTxtEntries} entries, ${llmsTxtSections} sections)`
+      `  ${GREEN}✓${RESET} llms.txt generated (${countLabel(llmsTxtEntries, 'entry', 'entries')}, ${countLabel(llmsTxtSections, 'section')})`
     );
   } else if (llmsTxtStatus === 'preserved') {
     console.log(`  ${GREEN}✓${RESET} llms.txt preserved (existing file retained)`);
@@ -67,29 +71,29 @@ export function printReport(opts: {
 
   if (llmsFullTxtStatus === 'generated') {
     console.log(
-      `  ${GREEN}✓${RESET} llms-full.txt generated (${llmsFullTxtEntries} inlined entries)`
+      `  ${GREEN}✓${RESET} llms-full.txt generated (${countLabel(llmsFullTxtEntries, 'inlined entry', 'inlined entries')})`
     );
   } else if (llmsFullTxtStatus === 'preserved') {
     console.log(`  ${GREEN}✓${RESET} llms-full.txt preserved (existing file retained)`);
   }
 
   if (jsonLdPages > 0) {
-    console.log(`  ${GREEN}✓${RESET} JSON-LD injected into ${jsonLdPages} pages`);
+    console.log(`  ${GREEN}✓${RESET} JSON-LD injected into ${countLabel(jsonLdPages, 'page')}`);
   }
 
   if (markdownPagesStatus === 'generated' && markdownPages > 0) {
-    console.log(`  ${GREEN}✓${RESET} Markdown pages generated (${markdownPages} files)`);
+    console.log(`  ${GREEN}✓${RESET} Markdown pages generated (${countLabel(markdownPages, 'file')})`);
   } else if (markdownPagesStatus === 'preserved') {
     console.log(`  ${GREEN}✓${RESET} Markdown pages preserved (existing files retained)`);
   }
 
   if (robotsTxtStatus === 'patched' && crawlersConfigured > 0) {
     console.log(
-      `  ${GREEN}✓${RESET} robots.txt patched (${crawlersConfigured} AI crawlers configured)`
+      `  ${GREEN}✓${RESET} robots.txt patched (${countLabel(crawlersConfigured, 'AI crawler')} configured)`
     );
   } else if (robotsTxtStatus === 'preserved' && crawlersConfigured > 0) {
     console.log(
-      `  ${GREEN}✓${RESET} robots.txt left unchanged (${crawlersConfigured} AI crawlers already configured)`
+      `  ${GREEN}✓${RESET} robots.txt left unchanged (${countLabel(crawlersConfigured, 'AI crawler')} already configured)`
     );
   }
 
@@ -104,7 +108,7 @@ export function printReport(opts: {
     markdownCanonicalHeadersCount > 0
   ) {
     console.log(
-      `  ${GREEN}✓${RESET} _headers generated with markdown canonicals (${markdownCanonicalHeadersCount} files)`
+      `  ${GREEN}✓${RESET} _headers generated with markdown canonicals (${countLabel(markdownCanonicalHeadersCount, 'file')})`
     );
   } else if (markdownCanonicalHeadersStatus === 'preserved') {
     console.log(

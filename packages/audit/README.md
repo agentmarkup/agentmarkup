@@ -39,7 +39,7 @@ Bare domains are normalized to `https://`. Exit code is `1` when any **error**-l
 | --- | --- |
 | **Crawler access** | Fetches as each AI crawler user-agent and diffs against a browser control. Flags challenges, differential blocks, rate limits, origin errors, and when an *accessible* crawler gets materially less content than a browser (JS-gated or cloaked pages). |
 | **JS dependence** | Measures whether the raw (un-executed) HTML actually contains content, or is an empty `#root`/`#app` shell that only fills in after JavaScript runs. |
-| **robots.txt** | Reuses `@agentmarkup/core` to detect whether the crawlers you likely want are shadowed by a wildcard `Disallow`, and whether a canonical Content-Signal policy is present. |
+| **robots.txt** | Checks the root rule for each expected crawler, including rules inside agentmarkup's managed block. Uses the wildcard group when the crawler has no matching group. Also checks for a Content-Signal policy. |
 | **llms.txt** | Fetches `/llms.txt` (guarding against HTML soft-404s), validates it, and checks the homepage links it for discovery. |
 | **JSON-LD** | Extracts JSON-LD and flags only unparseable or type-less blocks; parseable structured data (including `@graph`) passes. |
 | **Markdown mirror** | Detects a fetchable markdown mirror or a `text/markdown` alternate link - the clean, low-noise version agents prefer. |
@@ -61,6 +61,8 @@ The text report adds a score block (score, grade, tier totals, provisional range
 Politeness: the score pass keeps at most 4 requests in flight, waits at least 1 s between request starts to one hostname, stops after 25 s per site and 30 requests, and identifies itself as `agentmarkup-checker/<version> (+https://agentmarkup.dev; batch)`.
 
 ## An honest note on "blocked" crawlers
+
+The robots check covers access to `/`. A rule for `/private/` alone does not block the homepage. When several groups name the same crawler, their rules apply together. On an equal match, the check prefers `Allow`, following [RFC 9309](https://www.rfc-editor.org/rfc/rfc9309.html#section-2.2.2).
 
 This tool spoofs a crawler's **user-agent** from an ordinary IP. That is exactly what a browser extension or a curious developer can do, and it is *not* what the real, verified bot does. So a `403` for a spoofed `GPTBot` user-agent is genuinely ambiguous:
 

@@ -213,7 +213,7 @@ describe('agentmarkup plugin', () => {
     const firstOutput = consoleSpy.mock.calls
       .map((args) => args.map(String).join(' '))
       .join('\n');
-    expect(firstOutput).toContain('llms.txt generated (1 entries, 1 sections)');
+    expect(firstOutput).toContain('llms.txt generated (1 entry, 1 section)');
 
     consoleSpy.mockClear();
 

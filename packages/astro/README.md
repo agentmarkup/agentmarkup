@@ -95,7 +95,7 @@ export default defineConfig({
 - Injects JSON-LD into built HTML pages during the Astro build
 - Generates `/llms.txt` from config
 - Generates optional `/llms-full.txt` with inlined same-site markdown content
-- Injects the homepage `llms.txt` discovery link automatically
+- Adds discovery links to emitted pages when `llms.txt` is configured or present in the output or public directory
 - Validates JSON-LD already present in page HTML
 - Generates `.md` mirrors from the final HTML output when a cleaner agent-facing fetch path is useful
 - Patches or creates `robots.txt` with AI crawler directives and the canonical `Content-Signal` policy
@@ -105,11 +105,15 @@ export default defineConfig({
 - Warns when markdown alternate links or `llms.txt` mirror coverage drift out of sync
 - Re-exports `@agentmarkup/core` helpers for custom pipelines
 
-By default, the Astro adapter coexists with existing machine-readable assets. If a page already contains JSON-LD for a schema type, or the site already ships a curated `llms.txt` or matching crawler rules, those are preserved unless you opt into replacement.
+At `astro:build:done`, the adapter reads emitted files first. If a curated manifest, mirror, Agent Card or policy file is missing from the output, it looks in Astro's configured `publicDir`. It writes only to the build output and preserves existing matching JSON-LD types and crawler rules by default. Each build starts with a fresh report.
 
-Markdown mirrors are optional. They are usually most useful for thin, noisy, or client-rendered HTML where the raw page is a weak fetch target for agents. Use `markdownPages.exclude` for pages that exist but are not content an agent should fetch: mirroring a `404` page publishes a `/404.md` that answers 200 with "not found" text and canonicalises to a URL that 404s. Excluded pages get no `.md` file, no `text/markdown` alternate link, no canonical `Link` header, no markdown URL in `llms.txt`, and no "missing mirror" warning. The generated `.md` files stay directly fetchable for agents, while their `_headers` entries point search engines back at the HTML page as canonical. Existing files are still preserved unless you opt into replacement with `markdownPages.replaceExisting` or `contentSignalHeaders.replaceExisting`.
+If Astro serves the site at `/docs/`, use `site: 'https://example.com/docs/'` in the agentmarkup config. A prerendered `guide/index.html` then links to `/docs/guide.md` with mirrors enabled.
 
-When markdown mirrors are enabled, the adapter also writes canonical `Link` headers for those `.md` files so search engines can keep the HTML route as the preferred indexed URL without making the markdown mirror unavailable to direct fetchers.
+Markdown mirrors are optional. They work best for thin, noisy or client-rendered HTML. Add a `404` page to `markdownPages.exclude` to avoid publishing a `/404.md` that returns a successful response with a “not found” message. Excluded pages get no generated mirror, alternate link, canonical header, Markdown URL in `llms.txt` or missing-mirror warning.
+
+Set `markdownPages.replaceExisting` to regenerate curated mirrors. In `_headers`, agentmarkup updates its marked blocks and preserves rules outside them.
+
+Canonical `Link` headers point each Markdown mirror back to the HTML page. Agents can fetch the mirror directly.
 
 `llmsTxt.whenToUse` takes a short list of the concrete jobs your site is right for, rendered as a labelled bullet list in the free-form part of `llms.txt` before the first `##` section. It tells an agent when to reach for you, which a list of links does not. Be specific about the tasks, and say what the site is not for.
 
