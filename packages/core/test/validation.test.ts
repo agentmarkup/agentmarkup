@@ -98,6 +98,11 @@ describe('validateExistingJsonLd', () => {
 });
 
 describe('validateHtmlContent', () => {
+  it('flags an explicitly empty body while leaving HTML fragments alone', () => {
+    expect(validateHtmlContent('<html><body></body></html>', '/')).toHaveLength(1);
+    expect(validateHtmlContent('<main>A fragment</main>', '/')).toEqual([]);
+  });
+
   it('warns on thin client-rendered HTML shells', () => {
     const results = validateHtmlContent(
       '<html><body><div id="root"></div></body></html>',
@@ -118,6 +123,31 @@ describe('validateHtmlContent', () => {
 });
 
 describe('validateLlmsTxt', () => {
+  it('ignores example code in inline and fenced blocks but checks real links around it', () => {
+    const example = [
+      '# Example',
+      '## Docs',
+      '- Run `npx tool https://example.com` or read [`tool`](https://example.com/tool).',
+      '```yaml',
+      '- run: npx tool https://example.com',
+      '```',
+      '~~~~markdown',
+      '- [Placeholder]()',
+      '~~~',
+      '- Bare: https://example.com',
+      '~~~~',
+    ].join('\n');
+    expect(validateLlmsTxt(example)).toEqual([]);
+    const withIssues = validateLlmsTxt(example + '\n- [Broken]()\n- Bare: https://example.com');
+    expect(withIssues).toHaveLength(2);
+    expect(withIssues[0].message).toContain('empty URL');
+    expect(withIssues[1].message).toContain('1 plain-text URL');
+  });
+
+  it('does not count a heading inside a code sample as a section', () => {
+    const results = validateLlmsTxt('# Site\n\n```md\n## Example\n```\n');
+    expect(results[0]?.message).toContain('no sections');
+  });
 
   it('does not flag bare URLs in the free-form details block before the first section', () => {
     const results = validateLlmsTxt(

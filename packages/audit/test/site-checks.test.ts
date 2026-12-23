@@ -47,6 +47,24 @@ describe('analyzeJsDependence', () => {
 });
 
 describe('analyzeRobots', () => {
+  it('counts published rules inside agentmarkup markers, including explicit exceptions', () => {
+    const body = [
+      'User-agent: *',
+      'Disallow: /',
+      '# BEGIN agentmarkup AI crawlers',
+      'User-agent: GPTBot',
+      'Allow: /',
+      'User-agent: OAI-SearchBot',
+      'Disallow: /',
+      '# END agentmarkup AI crawlers',
+    ].join('\n');
+    const blocked = analyzeRobots(result({ body })).find((x) => x.code === 'robots.blocks-crawlers');
+    expect(blocked?.evidence).not.toContain('gptbot');
+    expect(blocked?.evidence).toContain('oai-searchbot');
+    const allowByDefault = body.replace('Disallow: /', 'Allow: /');
+    expect(analyzeRobots(result({ body: allowByDefault }))[0].evidence).toBe('oai-searchbot');
+  });
+
   it('errors when a wildcard disallow shadows expected crawlers', () => {
     const f = analyzeRobots(result({ body: 'User-agent: *\nDisallow: /\n' }));
     expect(f.find((x) => x.code === 'robots.blocks-crawlers')?.level).toBe('error');

@@ -1,11 +1,11 @@
 import type { AgentMarkupConfig, JsonLdBase } from './types.js';
 import { blockPattern, scanBlocks } from './html-scan.js';
 
-/** `/<script\b[^>]*type=(['"])application\/ld\+json\1[^>]*>([\s\S]*?)<\/script\s*>/gi`, in linear time. */
+/** Match a type attribute (including minified HTML), not a data-type suffix. */
 const JSON_LD_SCRIPT_BLOCKS = blockPattern(['script'], {
   openerEndsAtGt: true,
   closeAllowsSpace: true,
-  openerMust: /type=(['"])application\/ld\+json\1/gi,
+  openerMust: /\stype\s*=\s*(?:(['"])application\/ld\+json\1|application\/ld\+json(?=[\s>]))/gi,
 });
 
 export function collectSchemasForPage(
@@ -54,7 +54,7 @@ export function injectHeadContent(html: string, content: string): string {
 }
 
 export function hasExistingJsonLdScripts(html: string): boolean {
-  return /<script\b[^>]*type=(['"])application\/ld\+json\1[^>]*>/i.test(html);
+  return scanBlocks(html, JSON_LD_SCRIPT_BLOCKS, 1).length > 0;
 }
 
 export function extractJsonLdScriptContents(html: string): string[] {
@@ -120,9 +120,10 @@ export function isMarkdownPageExcluded(
   return exclude.some((candidate) => matchesPage(pagePath, candidate));
 }
 
-export function markdownHrefForPagePath(path: string): string {
+export function markdownHrefForPagePath(path: string, basePath = ''): string {
   const normalized = normalizePagePath(path);
-  return normalized === '/' ? '/index.md' : `${normalized}.md`;
+  const mirror = normalized === '/' ? '/index.md' : `${normalized}.md`;
+  return basePath.replace(/\/$/, '') + mirror;
 }
 
 function injectBeforePattern(

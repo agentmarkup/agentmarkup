@@ -48,6 +48,31 @@ describe('generateCrawlerRules', () => {
 });
 
 describe('patchRobotsTxt', () => {
+  it('keeps the first patch stable when no crawlers are configured', () => {
+    const first = patchRobotsTxt(null, {}, { enabled: true });
+    expect(first).not.toContain('# BEGIN agentmarkup AI crawlers');
+    expect(first).toContain('Content-Signal:');
+    expect(patchRobotsTxt(first, {}, { enabled: true })).toBe(first);
+  });
+
+  it('does not borrow a root directive from the next group without a blank line', () => {
+    const existing = 'User-agent: GPTBot\nDisallow: /private\nUser-agent: Other\nDisallow: /\n';
+    const patched = patchRobotsTxt(existing, { GPTBot: 'disallow' });
+    expect(patched).toContain(existing);
+    expect(patched).toContain('User-agent: GPTBot\nDisallow: /\n');
+    expect(patchRobotsTxt(patched, { GPTBot: 'disallow' })).toBe(patched);
+  });
+
+  it('fills only gaps in hand-written groups and keeps trailing sitemap lines stable', () => {
+    const existing = 'User-agent: GPTBot # training\nUser-agent: Other\nDisallow: / # all\n';
+    const config = { GPTBot: 'disallow', ClaudeBot: 'allow' } as const;
+    const patched = patchRobotsTxt(existing, config);
+    expect(patched.match(/User-agent: GPTBot/g)).toHaveLength(1);
+    expect(patched).toContain('User-agent: ClaudeBot\nAllow: /');
+    const withSitemap = patched + '\nSitemap: https://example.com/sitemap.xml\n';
+    expect(patchRobotsTxt(withSitemap, config)).toBe(withSitemap);
+  });
+
   it('creates new robots.txt when none exists', () => {
     const result = patchRobotsTxt(null, { GPTBot: 'allow' });
     expect(result).toContain('User-agent: *');
@@ -156,6 +181,11 @@ describe('patchRobotsTxt with Content-Signal', () => {
 });
 
 describe('findBlockedCrawlers', () => {
+  it('reads inline comments, flexible spacing and empty rules in adjacent groups', () => {
+    const robots = 'User-agent : GPTBot # policy\r\n# comment\r\nDisallow : / # all\r\nUser-agent: Other\r\nDisallow:';
+    expect(findBlockedCrawlers(robots, { GPTBot: 'allow', Other: 'allow' })).toEqual(['GPTBot']);
+  });
+
   it('detects wildcard disallow blocking allowed crawlers', () => {
     const robotsTxt = 'User-agent: *\nDisallow: /\n';
     const blocked = findBlockedCrawlers(robotsTxt, { GPTBot: 'allow' });

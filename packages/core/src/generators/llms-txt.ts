@@ -1,3 +1,4 @@
+import { alternateHrefs, escapeAttribute } from '../alternate-links.js';
 import { isMarkdownPageExcluded, markdownHrefForPagePath } from '../html.js';
 import type {
   AgentMarkupConfig,
@@ -197,56 +198,62 @@ export function resolveLlmsTxtSections(
     return [];
   }
 
-  assertValidSiteUrl(config.site);
-
+  const site = parseSiteUrl(config.site);
   return config.llmsTxt.sections.map((section) => ({
     title: section.title,
-    entries: section.entries.map((entry) => resolveLlmsTxtEntry(config, entry)),
+    entries: section.entries.map((entry) => resolveLlmsTxtEntry(config, site, entry)),
   }));
 }
 
-export function generateLlmsTxtDiscoveryLink(): string {
-  return '<link rel="alternate" type="text/plain" href="/llms.txt" title="LLM-readable site summary" />';
+export function generateLlmsTxtDiscoveryLink(basePath = ''): string {
+  const href = escapeAttribute(`${basePath.replace(/\/$/, '')}/llms.txt`);
+  return `<link rel="alternate" type="text/plain" href="${href}" title="LLM-readable site summary" />`;
 }
 
-export function hasLlmsTxtDiscoveryLink(html: string): boolean {
-  return /<link\b[^>]*rel=(['"])alternate\1[^>]*type=(['"])text\/plain\2[^>]*href=(['"])\/llms\.txt\3/i.test(
-    html
-  );
+export function hasLlmsTxtDiscoveryLink(html: string, basePath = ''): boolean {
+  return alternateHrefs(html, 'text/plain').includes(`${basePath.replace(/\/$/, '')}/llms.txt`);
+}
+
+export function getSiteBasePath(siteUrl: string): string {
+  return parseSiteUrl(siteUrl).pathname.replace(/\/$/, '');
+}
+
+/** Absolute key for an emitted mirror. Disk paths have no query or fragment. */
+export function buildAbsoluteMarkdownUrl(siteUrl: string, pagePath: string): string {
+  const site = parseSiteUrl(siteUrl);
+  site.pathname = markdownHrefForPagePath(pagePath, site.pathname);
+  site.search = '';
+  site.hash = '';
+  return site.href;
 }
 
 function resolveLlmsTxtEntry(
   config: AgentMarkupConfig,
+  site: URL,
   entry: { title: string; url: string; description?: string }
 ): ResolvedLlmsTxtEntry {
   const canonicalUrl = resolveUrl(config.site, entry.url);
-  const sameSite = isSameSiteUrl(config.site, canonicalUrl);
-  const htmlLike = isHtmlLikeRoute(new URL(canonicalUrl).pathname);
-  // A page listed in `markdownPages.exclude` never gets a mirror written, so
-  // advertising one here would put a link to a file that does not exist into
-  // llms.txt (and into llms-full.txt's "Preferred fetch" line).
-  const excludedFromMirrors = isMarkdownPageExcluded(
-    // Adapters match `exclude` against the output-relative page path, so strip
-    // any base path in `config.site` first. Otherwise a site of
-    // "https://example.com/docs" compares "/docs/404" against "/404", silently
-    // no-ops, and llms.txt advertises a mirror no adapter writes.
-    pagePathRelativeToSite(config.site, canonicalUrl),
-    config.markdownPages?.exclude
-  );
-  const markdownUrl =
-    sameSite && htmlLike && !excludedFromMirrors
-      ? rewriteUrlToMarkdownMirror(config.site, canonicalUrl)
-      : null;
-  const url =
-    markdownUrl && shouldPreferMarkdownMirror(config, canonicalUrl)
-      ? markdownUrl
-      : canonicalUrl;
+  const target = new URL(canonicalUrl);
+  const sameSite = target.origin === site.origin;
+  const base = site.pathname.replace(/\/$/, '');
+  const inOutput = sameSite && (target.pathname === base || target.pathname.startsWith(`${base}/`));
+  // Adapters write index.md at the root of their output and match exclusions
+  // against routes relative to that root, including on subdirectory installs.
+  const pagePath = inOutput ? target.pathname.slice(base.length) || '/' : target.pathname;
+  const htmlLike = isHtmlLikeRoute(pagePath);
+  let markdownUrl: string | null = null;
+  if (inOutput && htmlLike && !isMarkdownPageExcluded(pagePath, config.markdownPages?.exclude)) {
+    target.pathname = markdownHrefForPagePath(pagePath, base);
+    markdownUrl = target.href;
+  }
+  const preferMarkdown = config.markdownPages && config.markdownPages.enabled !== false &&
+    config.llmsTxt?.preferMarkdownMirrors !== false;
 
   return {
     title: entry.title,
     description: entry.description,
     originalUrl: entry.url,
-    url,
+    url: markdownUrl && preferMarkdown ? markdownUrl : canonicalUrl,
     canonicalUrl,
     markdownUrl,
     sameSite,
@@ -254,25 +261,15 @@ function resolveLlmsTxtEntry(
   };
 }
 
-/** Strips the base path of `config.site` from a resolved same-site URL. */
-function pagePathRelativeToSite(siteUrl: string, resolvedUrl: string): string {
-  try {
-    const site = new URL(siteUrl);
-    const url = new URL(resolvedUrl);
-
-    if (url.origin !== site.origin) {
-      return url.pathname;
-    }
-
-    const base = site.pathname.replace(/\/$/, '');
-    if (base && (url.pathname === base || url.pathname.startsWith(`${base}/`))) {
-      return url.pathname.slice(base.length) || '/';
-    }
-
-    return url.pathname;
-  } catch {
-    return resolvedUrl;
-  }
+export function countInlinedLlmsFullEntries(
+  sections: ResolvedLlmsTxtSection[],
+  contentByUrl: Record<string, string>
+): number {
+  return sections.reduce(
+    (sum, section) =>
+      sum + section.entries.filter((entry) => resolveLlmsFullContent(entry, contentByUrl)).length,
+    0
+  );
 }
 
 function resolveLlmsFullContent(
@@ -283,10 +280,12 @@ function resolveLlmsFullContent(
     return null;
   }
 
+  const mirror = entry.markdownUrl ?? entry.url;
   return (
-    (entry.markdownUrl ? contentByUrl[entry.markdownUrl] : null) ??
+    contentByUrl[mirror] ??
     contentByUrl[entry.url] ??
     contentByUrl[entry.canonicalUrl] ??
+    (entry.sameSite ? contentByUrl[mirror.split(/[?#]/, 1)[0]] : null) ??
     null
   );
 }
@@ -339,7 +338,7 @@ function trimLeadingBlankLines(lines: string[]): void {
 }
 
 function resolveUrl(site: string, path: string): string {
-  if (path.startsWith('http://') || path.startsWith('https://')) {
+  if (/^https?:\/\//i.test(path)) {
     return path;
   }
 
@@ -348,68 +347,18 @@ function resolveUrl(site: string, path: string): string {
   return `${base}${cleanPath}`;
 }
 
-function assertValidSiteUrl(siteUrl: string): void {
+function parseSiteUrl(siteUrl: string): URL {
   try {
     const url = new URL(siteUrl);
     if (url.protocol !== 'http:' && url.protocol !== 'https:') {
       throw new Error('unsupported-protocol');
     }
+    return url;
   } catch {
     throw new Error(
       `[agentmarkup/core] Invalid config.site "${siteUrl}". Expected an absolute http(s) URL like "https://example.com".`
     );
   }
-}
-
-function isSameSiteUrl(siteUrl: string, resolvedUrl: string): boolean {
-  try {
-    return new URL(siteUrl).origin === new URL(resolvedUrl).origin;
-  } catch {
-    return false;
-  }
-}
-
-function shouldPreferMarkdownMirror(
-  config: AgentMarkupConfig,
-  resolvedUrl: string
-): boolean {
-  if (
-    !config.markdownPages ||
-    config.markdownPages.enabled === false ||
-    config.llmsTxt?.preferMarkdownMirrors === false
-  ) {
-    return false;
-  }
-
-  let site: URL;
-  let url: URL;
-
-  try {
-    site = new URL(config.site);
-    url = new URL(resolvedUrl);
-  } catch {
-    return false;
-  }
-
-  if (url.origin !== site.origin) {
-    return false;
-  }
-
-  const pathname = url.pathname;
-  if (pathname.toLowerCase().endsWith('.md')) {
-    return false;
-  }
-
-  return isHtmlLikeRoute(pathname);
-}
-
-function rewriteUrlToMarkdownMirror(siteUrl: string, resolvedUrl: string): string {
-  const site = new URL(siteUrl);
-  const url = new URL(resolvedUrl);
-  url.pathname = markdownHrefForPagePath(url.pathname);
-  url.protocol = site.protocol;
-  url.host = site.host;
-  return url.toString();
 }
 
 function isHtmlLikeRoute(pathname: string): boolean {

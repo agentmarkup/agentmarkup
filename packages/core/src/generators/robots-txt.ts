@@ -64,23 +64,21 @@ function patchCrawlerRules(
   existing: string | null,
   crawlers: AiCrawlersConfig
 ): string {
-  const rules = generateCrawlerRules(crawlers);
-
-  if (!existing) {
-    return `User-agent: *\nAllow: /\n\n${rules}\n`;
-  }
+  existing ||= 'User-agent: *\nAllow: /\n';
+  const missing = unmatchedCrawlerRules(existing, crawlers, false);
+  const rules = missing.length ? generateCrawlerRules(Object.fromEntries(missing)) : '';
 
   const startIdx = existing.indexOf(MARKER_START);
   const endIdx = existing.indexOf(MARKER_END);
 
-  if (startIdx !== -1 && endIdx !== -1) {
+  if (startIdx !== -1 && endIdx > startIdx) {
     const before = existing.slice(0, startIdx).trimEnd();
     const after = existing.slice(endIdx + MARKER_END.length).trimStart();
     const parts = [before, rules, after].filter(Boolean);
-    return parts.join('\n\n') + '\n';
+    return parts.join('\n\n').trimEnd() + '\n';
   }
 
-  if (hasMatchingCrawlerRules(existing, crawlers)) {
+  if (!rules) {
     return existing;
   }
 
@@ -112,155 +110,87 @@ function patchContentSignalBlock(
   return `${block}\n\n${content.trimStart()}`.replace(/\n+$/, '') + '\n';
 }
 
+/**
+ * A named group overrides the wildcard even if it has no root rule. Generation
+ * ignores the block it will replace, whereas checks of served files include it.
+ */
+function rootDirectives(
+  robotsTxt: string,
+  includeManaged: boolean
+): Map<string, CrawlerDirective | undefined> {
+  const directives = new Map<string, CrawlerDirective | undefined>();
+  let insideManagedBlock = false;
+  let agents: string[] = [];
+  let hasRules = false;
+  let root: CrawlerDirective | undefined;
+
+  function finishGroup(): void {
+    for (const agent of agents) {
+      // Prefer Allow on an equal-length match across or within groups.
+      if (root === 'allow' || directives.get(agent) === undefined) {
+        directives.set(agent, root);
+      }
+    }
+    agents = [];
+    hasRules = false;
+    root = undefined;
+  }
+
+  for (const line of robotsTxt.split('\n')) {
+    const trimmed = line.trim();
+    if (trimmed === MARKER_START || trimmed === MARKER_END) {
+      finishGroup();
+      insideManagedBlock = trimmed === MARKER_START;
+      continue;
+    }
+    if (insideManagedBlock && !includeManaged) continue;
+    if (!trimmed) {
+      finishGroup();
+      continue;
+    }
+
+    const record = trimmed.split('#', 1)[0].trim();
+    const agent = record.match(/^user-agent\s*:\s*(.+)$/i);
+    if (agent) {
+      if (hasRules) finishGroup();
+      agents.push(agent[1].toLowerCase());
+      continue;
+    }
+
+    const rule = record.match(/^(allow|disallow)\s*:\s*(.*)$/i);
+    if (rule) {
+      hasRules = true;
+      if (rule[2] === '/' && root !== 'allow') {
+        root = rule[1].toLowerCase() as CrawlerDirective;
+      }
+    }
+  }
+
+  finishGroup();
+  return directives;
+}
+
+export function unmatchedCrawlerRules(
+  robotsTxt: string,
+  crawlers: AiCrawlersConfig,
+  includeManaged: boolean
+) {
+  const directives = rootDirectives(robotsTxt, includeManaged);
+  return Object.entries(crawlers).filter(
+    ([bot, directive]) =>
+      directive !== undefined && directives.get(bot.toLowerCase()) !== directive
+  );
+}
+
 export function findBlockedCrawlers(
   robotsTxt: string,
-  crawlers: AiCrawlersConfig
+  crawlers: AiCrawlersConfig,
+  options: { includeManaged?: boolean } = {}
 ): string[] {
-  const lines = robotsTxt.split('\n');
-  let currentAgents: string[] = [];
-  let groupHasRules = false;
-  let insideManagedBlock = false;
-
-  // Per RFC 9309, a crawler obeys only its own most-specific group; the wildcard
-  // `*` group applies only to crawlers that have no group of their own. So track
-  // which bots have their own group separately from any root Allow/Disallow.
-  const botHasOwnGroup = new Set<string>();
-  const explicitRootDirective = new Map<string, 'allow' | 'disallow'>();
-  let wildcardRootDirective: 'allow' | 'disallow' | undefined = undefined;
-
-  for (const line of lines) {
-    const trimmed = line.trim();
-
-    if (trimmed === MARKER_START) {
-      insideManagedBlock = true;
-      currentAgents = [];
-      groupHasRules = false;
-      continue;
-    }
-
-    if (trimmed === MARKER_END) {
-      insideManagedBlock = false;
-      currentAgents = [];
-      groupHasRules = false;
-      continue;
-    }
-
-    if (insideManagedBlock) {
-      continue;
-    }
-
-    const agentMatch = trimmed.match(/^User-agent:\s*(.+)$/i);
-    if (agentMatch) {
-      // A User-agent line following a rule starts a new group; blank line
-      // separators are optional in robots.txt, so do not rely on them.
-      if (groupHasRules) {
-        currentAgents = [];
-        groupHasRules = false;
-      }
-      const agent = agentMatch[1].trim();
-      currentAgents.push(agent);
-      if (agent !== '*') {
-        botHasOwnGroup.add(agent.toLowerCase());
-      }
-      continue;
-    }
-
-    if (/^(?:allow|disallow)\s*:/i.test(trimmed)) {
-      const rootDisallow = /^Disallow:\s*\/\s*$/i.test(trimmed);
-      const rootAllow = /^Allow:\s*\/\s*$/i.test(trimmed);
-      if ((rootDisallow || rootAllow) && currentAgents.length > 0) {
-        const type: 'allow' | 'disallow' = rootDisallow ? 'disallow' : 'allow';
-        for (const agent of currentAgents) {
-          if (agent === '*') {
-            if (!wildcardRootDirective) wildcardRootDirective = type;
-          } else {
-            const key = agent.toLowerCase();
-            if (!explicitRootDirective.has(key)) {
-              explicitRootDirective.set(key, type);
-            }
-          }
-        }
-      }
-      groupHasRules = true;
-    }
-
-    if (trimmed === '') {
-      currentAgents = [];
-      groupHasRules = false;
-    }
-  }
-
-  const blocked: string[] = [];
-  for (const [bot, directive] of Object.entries(crawlers)) {
-    if (directive !== 'allow') {
-      continue;
-    }
+  const directives = rootDirectives(robotsTxt, options.includeManaged ?? false);
+  return Object.keys(crawlers).filter((bot) => {
     const key = bot.toLowerCase();
-    if (botHasOwnGroup.has(key)) {
-      // Only its own group applies; blocked solely by a root Disallow there.
-      if (explicitRootDirective.get(key) === 'disallow') {
-        blocked.push(bot);
-      }
-    } else if (wildcardRootDirective === 'disallow') {
-      blocked.push(bot);
-    }
-  }
-
-  return [...new Set(blocked)];
-}
-
-
-
-function hasMatchingCrawlerRules(
-  robotsTxt: string,
-  crawlers: AiCrawlersConfig
-): boolean {
-  const directivesByAgent = new Map<string, Set<CrawlerDirective>>();
-  const lines = robotsTxt.split('\n');
-  let currentAgents: string[] = [];
-
-  for (const line of lines) {
-    const trimmed = line.trim();
-    const agentMatch = trimmed.match(/^User-agent:\s*(.+)$/i);
-
-    if (agentMatch) {
-      currentAgents.push(agentMatch[1].trim().toLowerCase());
-      continue;
-    }
-
-    if (currentAgents.length > 0) {
-      const directive = parseCrawlerDirective(trimmed);
-      if (directive) {
-        for (const agent of currentAgents) {
-          if (!directivesByAgent.has(agent)) {
-            directivesByAgent.set(agent, new Set());
-          }
-
-          directivesByAgent.get(agent)?.add(directive);
-        }
-      }
-    }
-
-    if (trimmed === '') {
-      currentAgents = [];
-    }
-  }
-
-  return Object.entries(crawlers)
-    .filter(([, directive]) => directive !== undefined)
-    .every(([bot, directive]) =>
-      directivesByAgent.get(bot.toLowerCase())?.has(directive as CrawlerDirective)
-    );
-}
-
-function parseCrawlerDirective(value: string): CrawlerDirective | null {
-  if (/^Allow:\s*\/\s*$/i.test(value)) {
-    return 'allow';
-  }
-
-  if (/^Disallow:\s*\/\s*$/i.test(value)) {
-    return 'disallow';
-  }
-
-  return null;
+    const group = directives.has(key) ? key : '*';
+    return crawlers[bot] === 'allow' && directives.get(group) === 'disallow';
+  });
 }

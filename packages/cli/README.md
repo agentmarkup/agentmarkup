@@ -45,7 +45,11 @@ export default {
 |---|---|---|
 | `generate [outDir]` | Injects discovery links + JSON-LD into HTML and writes `llms.txt`, `llms-full.txt`, markdown mirrors, `robots.txt`, `_headers`. | `0` |
 | `generate [outDir] --dry-run` | Runs the full pass in memory and reports planned writes; mutates nothing. | `0` |
-| `check [outDir]` | Validates the files exactly as they are on disk and **warns when a configured artifact (`llms.txt`, `llms-full.txt`, markdown mirrors, `robots.txt` rules, Agent Card) is missing from the output**. Never writes. Use as a CI gate. | `1` on any error finding (`--strict` also fails on warnings), else `0` |
+| `check [outDir]` | Reads the built files and reports validation findings without writing. | `1` on errors, or on warnings with `--strict`. Otherwise `0`. |
+
+`check` warns about missing configured manifests, Agent Cards, JSON-LD types and Markdown mirrors, including pages outside the manifest. It also checks the configured crawler rules in `robots.txt` and the `Content-Signal` path and directives in `_headers`. An empty `llms.txt`, `llms-full.txt` or Agent Card fails validation even without `--strict`.
+
+For a site mounted at `https://example.com/docs/`, set `site` to that URL and point the CLI at the directory containing the site's `index.html`. With mirrors enabled, `index.md` sits alongside it and the homepage advertises `/docs/index.md`.
 
 ### Options
 

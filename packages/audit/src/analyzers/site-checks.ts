@@ -161,15 +161,13 @@ export function analyzeRobots(robots: FetchResult): AuditFinding[] {
   }
 
   const body = robots.body ?? '';
-  const blocked = findBlockedCrawlers(body, EXPECTED_CRAWLERS);
+  const blocked = findBlockedCrawlers(body, EXPECTED_CRAWLERS, { includeManaged: true });
   if (blocked.length > 0) {
     findings.push({
       code: 'robots.blocks-crawlers',
       level: 'error',
       title: 'robots.txt blocks AI crawlers you likely want',
-      detail: `A wildcard disallow shadows these crawlers: ${blocked.join(
-        ', '
-      )}. Blocking search/retrieval crawlers drops you from AI answers.`,
+      detail: `A root Disallow rule applies to ${blocked.join(', ')}.`,
       evidence: blocked.join(', '),
       fix: 'Split rules by intent: block training crawlers if you must, but keep search/retrieval crawlers allowed.',
     });
@@ -178,8 +176,7 @@ export function analyzeRobots(robots: FetchResult): AuditFinding[] {
       code: 'robots.crawlers-allowed',
       level: 'pass',
       title: 'robots.txt does not block the expected AI crawlers',
-      detail:
-        'None of the checked AI crawlers are shadowed by a wildcard disallow.',
+      detail: 'No root Disallow rule applies to the checked AI crawlers.',
     });
   }
 

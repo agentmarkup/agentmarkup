@@ -53,6 +53,19 @@ describe('Content-Signal headers', () => {
     expect(patchHeadersFile(existing, {})).toBe(existing);
   });
 
+  it('preserves equivalent hand-written directives regardless of order or spacing', () => {
+    const existing = '/*\n  Content-Signal: search=yes, ai-input=yes, ai-train = no\n';
+    expect(patchHeadersFile(existing, { aiTrain: 'no' })).toBe(existing);
+  });
+
+  it('mounts a configured path exactly once and still validates it', () => {
+    const options = { contentSignalBasePath: '/docs/' };
+    const mounted = patchHeadersFile(null, { path: '/guide/*' }, options);
+    expect(mounted).toContain('\n/docs/guide/*\n');
+    expect(patchHeadersFile(mounted, { path: '/docs/guide/*' }, options)).toBe(mounted);
+    expect(() => patchHeadersFile(null, { path: ' ' }, options)).toThrow(/non-empty/);
+  });
+
   it('does not write a Content-Signal block when the config is disabled', () => {
     const existing = ['/*', '  X-Content-Type-Options: nosniff', ''].join('\n');
     const patched = patchHeadersFile(existing, { enabled: false });

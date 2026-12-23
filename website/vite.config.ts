@@ -4,10 +4,11 @@ import react from '@vitejs/plugin-react'
 import { agentmarkup } from '@agentmarkup/vite'
 import { SCORE_CATALOG_VERSION } from '@agentmarkup/core/score'
 
-import { MARKDOWN_EXCLUDED_PAGES, websitePrerender } from './prerender-plugin'
-import { author, blogPosts } from './src/data/editorial'
-import { aiCrawlersFaqs, auditFaqs, checkerFaqs, homeFaqs, jsonLdFaqs, llmsTxtFaqs, securityScanFaqs } from './src/data/page-faqs'
+import { MARKDOWN_EXCLUDED_PAGES, websitePrerender } from './prerender-plugin.ts'
+import { author, blogPosts } from './src/data/editorial.ts'
+import { aiCrawlersFaqs, auditFaqs, checkerFaqs, homeFaqs, jsonLdFaqs, llmsTxtFaqs, securityScanFaqs } from './src/data/page-faqs.ts'
 
+const __dirname = import.meta.dirname
 const siteUrl = 'https://agentmarkup.dev'
 const authorSchema = {
   name: author.name,

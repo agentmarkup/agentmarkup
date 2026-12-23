@@ -1,4 +1,5 @@
 import { markdownHrefForPagePath, normalizePagePath } from '../html.js';
+import { alternateHrefs } from '../alternate-links.js';
 import type {
   ResolvedLlmsTxtSection,
   ValidationResult,
@@ -33,14 +34,13 @@ export function validateMarkdownContent(
 
 export function validateMarkdownAlternateLink(
   html: string,
-  pagePath: string
+  pagePath: string,
+  basePath = ''
 ): ValidationResult[] {
-  const expectedHref = markdownHrefForPagePath(pagePath);
-  const match = html.match(
-    /<link\b[^>]*rel=(['"])alternate\1[^>]*type=(['"])text\/markdown\2[^>]*href=(['"])([\s\S]*?)\3/i
-  );
+  const expectedHref = markdownHrefForPagePath(pagePath, basePath);
+  const hrefs = alternateHrefs(html, 'text/markdown');
 
-  if (!match) {
+  if (!hrefs.length) {
     return [
       {
         severity: 'warning',
@@ -50,12 +50,11 @@ export function validateMarkdownAlternateLink(
     ];
   }
 
-  const actualHref = match[4].trim();
-  if (actualHref !== expectedHref) {
+  if (!hrefs.includes(expectedHref)) {
     return [
       {
         severity: 'warning',
-        message: `Page markdown alternate link points to ${actualHref} instead of ${expectedHref}`,
+        message: `Page markdown alternate link points to ${hrefs[0]} instead of ${expectedHref}`,
         path: pagePath,
       },
     ];
@@ -148,6 +147,8 @@ function getRequiredMarkdownUrl(entry: ResolvedLlmsTxtSection['entries'][number]
     const emittedUrl = new URL(entry.url);
 
     if (entry.sameSite && emittedUrl.pathname.toLowerCase().endsWith('.md')) {
+      emittedUrl.search = '';
+      emittedUrl.hash = '';
       return emittedUrl.toString();
     }
   } catch {

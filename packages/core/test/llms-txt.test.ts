@@ -459,4 +459,37 @@ describe('generateLlmsTxt', () => {
       hasLlmsTxtDiscoveryLink(`<html><head>${link}</head><body></body></html>`)
     ).toBe(true);
   });
+
+  it('recognizes authored discovery links by their attributes, ignoring comments and scripts', () => {
+    const tag = '<link href = "/llms.txt" type="text/plain" rel="ALTERNATE">';
+    expect(hasLlmsTxtDiscoveryLink(tag)).toBe(true);
+    expect(hasLlmsTxtDiscoveryLink(`<!-- ${tag} --><script>const s = '${tag}'</script>`)).toBe(false);
+    expect(hasLlmsTxtDiscoveryLink('<link rel="alternate" type="text/plain" href="/humans.txt">')).toBe(false);
+  });
+
+  it('maps a site mounted under a path to files inside that path, including its homepage', () => {
+    const config = makeConfig({
+      site: 'https://example.com/docs/',
+      llmsTxt: { sections: [{ title: 'Docs', entries: [
+        { title: 'Home', url: '/' },
+        { title: 'Index', url: 'https://example.com/docs/index.html' },
+        { title: 'Start', url: '/start/?from=nav#first' },
+        { title: 'Outside', url: 'https://example.com/docs-other/' },
+        { title: 'Excluded', url: '/404' },
+      ] }] },
+      markdownPages: { enabled: true, exclude: ['/404'] },
+      llmsFullTxt: { enabled: true },
+    });
+    const full = generateLlmsFullTxt(config, { contentByUrl: {
+      'https://example.com/docs/index.md': 'Homepage content',
+      'https://example.com/docs/start.md': 'Installation instructions',
+    } });
+    expect(full).toContain('[Home](https://example.com/docs/index.md)');
+    expect(full).toContain('[Index](https://example.com/docs/index.md)');
+    expect(full).toContain('[Start](https://example.com/docs/start.md?from=nav#first)');
+    expect(full).toContain('[Outside](https://example.com/docs-other/)');
+    expect(full).toContain('[Excluded](https://example.com/docs/404)');
+    expect(full).toContain('Homepage content');
+    expect(full).toContain('Installation instructions');
+  });
 });

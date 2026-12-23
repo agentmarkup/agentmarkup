@@ -1,9 +1,13 @@
 import { existsSync } from 'node:fs';
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join, relative } from 'node:path';
+import { hasMatchingContentSignalHeaders } from './generators/headers.js';
+import { unmatchedCrawlerRules } from './generators/robots-txt.js';
 import {
   A2A_AGENT_CARD_FILE_NAME,
+  buildAbsoluteMarkdownUrl,
   collectSchemasForPage,
+  countInlinedLlmsFullEntries,
   filterJsonLdByExistingTypes,
   generateAgentCard,
   generateLlmsFullTxt,
@@ -15,7 +19,9 @@ import {
   resolveMarkdownCanonicalUrl,
   generateJsonLdTags,
   hasExistingJsonLdScripts,
+  getSiteBasePath,
   hasLlmsTxtDiscoveryLink,
+  hasMarkdownAlternateLink,
   injectHeadContent,
   injectJsonLdTags,
   markdownFileNameFromHtmlFile,
@@ -55,6 +61,8 @@ export type ProcessMode = 'generate' | 'dry-run' | 'check';
 export interface ProcessStaticOutputOptions {
   /** Directory of emitted HTML to process. Acts as both the HTML root and the asset output root. */
   outDir: string;
+  /** Optional read-only fallback for public assets during generation. Ignored in check mode. */
+  publicDir?: string;
   mode: ProcessMode;
 }
 
@@ -86,8 +94,8 @@ export interface ProcessStaticOutputResult {
  *
  * For a static output directory the HTML root and the asset output root are the same
  * directory, so coexistence (existing `llms.txt`, `robots.txt`, page JSON-LD, etc.) is
- * evaluated against files already present in `outDir`. This function never prints; the
- * caller owns reporting.
+ * evaluated against files in `outDir` first. During generation, `publicDir` can supply
+ * assets the framework has not copied yet. The caller owns reporting.
  */
 export async function processStaticOutput(
   config: AgentMarkupConfig,
@@ -99,7 +107,7 @@ export async function processStaticOutput(
   const base =
     options.mode === 'check'
       ? await runCheck(config, outDir, htmlFiles)
-      : await runGenerate(config, outDir, htmlFiles, options.mode === 'generate');
+      : await runGenerate(config, options, htmlFiles);
 
   const errorCount = base.validationResults.filter(
     (result) => result.severity === 'error'
@@ -125,15 +133,19 @@ type GenerateResult = Omit<
 
 async function runGenerate(
   config: AgentMarkupConfig,
-  outDir: string,
-  htmlFiles: string[],
-  write: boolean
+  options: ProcessStaticOutputOptions,
+  htmlFiles: string[]
 ): Promise<GenerateResult> {
+  const { outDir, publicDir } = options;
+  const write = options.mode === 'generate';
+  const basePath = getSiteBasePath(config.site);
   const validationResults: ValidationResult[] = [];
   const resolvedLlmsSections = resolveLlmsTxtSections(config);
   const markdownByUrl: Record<string, string> = {};
   const availableMarkdownUrls = new Set<string>();
-  const finalHtmlByFile = new Map<string, string>();
+  const markdownEnabled = isFeatureEnabled(config.markdownPages);
+  const markdownCanonicalEntries: MarkdownCanonicalHeaderEntry[] = [];
+  let preservedMarkdownPages = 0;
 
   let agentCardStatus: GenerateResult['agentCardStatus'] = 'none';
   let llmsTxtEntries = 0;
@@ -152,161 +164,118 @@ async function runGenerate(
   let contentSignalHeadersStatus: GenerateResult['contentSignalHeadersStatus'] =
     'none';
 
+  async function readAsset(name: string): Promise<string | null> {
+    const emitted = await readTextFileIfExists(join(outDir, name));
+    if (emitted !== null || !publicDir) return emitted;
+    return readTextFileIfExists(join(publicDir, name));
+  }
+
+  async function copyPreservedAsset(path: string, content: string): Promise<void> {
+    if (write && publicDir && !existsSync(path)) {
+      await mkdir(dirname(path), { recursive: true });
+      await writeFile(path, content, 'utf8');
+    }
+  }
+
   const advertiseLlmsTxt =
-    Boolean(config.llmsTxt) || existsSync(join(outDir, 'llms.txt'));
+    Boolean(config.llmsTxt) ||
+    existsSync(join(outDir, 'llms.txt')) ||
+    Boolean(publicDir && existsSync(join(publicDir, 'llms.txt')));
 
   for (const htmlFile of htmlFiles) {
     const pagePath = pagePathFromOutputFile(outDir, htmlFile);
     const html = await readFile(htmlFile, 'utf8');
     let nextHtml = html;
     const schemas = collectSchemasForPage(config, pagePath);
-    const hasExistingJsonLd = hasExistingJsonLdScripts(nextHtml);
+    const mirrorPage =
+      markdownEnabled && !isMarkdownPageExcluded(pagePath, config.markdownPages?.exclude);
 
     if (!config.validation?.disabled) {
       validationResults.push(...validateHtmlContent(nextHtml, pagePath));
       validationResults.push(...validateExistingJsonLd(nextHtml, pagePath));
     }
 
-    if (advertiseLlmsTxt && !hasLlmsTxtDiscoveryLink(nextHtml)) {
-      nextHtml = injectHeadContent(nextHtml, generateLlmsTxtDiscoveryLink());
+    if (advertiseLlmsTxt && !hasLlmsTxtDiscoveryLink(nextHtml, basePath)) {
+      nextHtml = injectHeadContent(nextHtml, generateLlmsTxtDiscoveryLink(basePath));
     }
 
-    if (
-      isFeatureEnabled(config.markdownPages) &&
-      pagePath &&
-      !isMarkdownPageExcluded(pagePath, config.markdownPages?.exclude) &&
-      !hasMarkdownAlternateLink(nextHtml)
+    if (mirrorPage) {
+      if (!hasMarkdownAlternateLink(nextHtml)) {
+        nextHtml = injectHeadContent(
+          nextHtml,
+          generateMarkdownAlternateLink(pagePath, basePath)
+        );
+      }
+      if (!config.validation?.disabled) {
+        validationResults.push(
+          ...validateMarkdownAlternateLink(nextHtml, pagePath, basePath)
+        );
+      }
+    }
+
+    if (schemas.length > 0) {
+      const jsonLdObjects = schemas.map(presetToJsonLd);
+      const injectables = config.jsonLd?.replaceExistingTypes
+        ? jsonLdObjects
+        : filterJsonLdByExistingTypes(jsonLdObjects, nextHtml);
+      if (!config.validation?.disabled) {
+        for (const schema of schemas) {
+          validationResults.push(...validateSchema(schema, pagePath));
+        }
+      }
+      if (injectables.length > 0) {
+        nextHtml = injectJsonLdTags(nextHtml, generateJsonLdTags(injectables));
+        jsonLdPages += 1;
+      }
+    } else if (
+      config.validation?.warnOnMissingSchema &&
+      !config.validation.disabled &&
+      !hasExistingJsonLdScripts(nextHtml)
     ) {
-      nextHtml = injectHeadContent(
-        nextHtml,
-        generateMarkdownAlternateLink(pagePath)
-      );
+      validationResults.push({
+        severity: 'warning',
+        message: 'No structured data configured for this page',
+        path: pagePath,
+      });
     }
 
-    if (
-      isFeatureEnabled(config.markdownPages) &&
-      !config.validation?.disabled &&
-      !isMarkdownPageExcluded(pagePath, config.markdownPages?.exclude)
-    ) {
-      validationResults.push(...validateMarkdownAlternateLink(nextHtml, pagePath));
-    }
-
-    if (schemas.length === 0) {
-      if (
-        pagePath &&
-        config.validation?.warnOnMissingSchema &&
-        !config.validation.disabled &&
-        !hasExistingJsonLd
-      ) {
-        validationResults.push({
-          severity: 'warning',
-          message: 'No structured data configured for this page',
-          path: pagePath,
-        });
-      }
-
-      if (nextHtml !== html && write) {
-        await writeFile(htmlFile, nextHtml, 'utf8');
-      }
-      finalHtmlByFile.set(htmlFile, nextHtml);
-      continue;
-    }
-
-    const jsonLdObjects = schemas.map(presetToJsonLd);
-    const injectables = config.jsonLd?.replaceExistingTypes
-      ? jsonLdObjects
-      : filterJsonLdByExistingTypes(jsonLdObjects, nextHtml);
-
-    if (!config.validation?.disabled) {
-      for (const schema of schemas) {
-        validationResults.push(...validateSchema(schema, pagePath));
-      }
-    }
-
-    if (injectables.length === 0) {
-      if (nextHtml !== html && write) {
-        await writeFile(htmlFile, nextHtml, 'utf8');
-      }
-      finalHtmlByFile.set(htmlFile, nextHtml);
-      continue;
-    }
-
-    nextHtml = injectJsonLdTags(nextHtml, generateJsonLdTags(injectables));
-    if (write) {
+    if (write && nextHtml !== html) {
       await writeFile(htmlFile, nextHtml, 'utf8');
     }
-    finalHtmlByFile.set(htmlFile, nextHtml);
-    jsonLdPages += 1;
-  }
+    if (!mirrorPage) continue;
 
-  if (isFeatureEnabled(config.markdownPages)) {
-    let preservedMarkdownPages = 0;
-    const markdownCanonicalEntries: MarkdownCanonicalHeaderEntry[] = [];
+    // Use this page's final HTML while it is in memory, including in dry-run mode.
+    const relativeHtmlPath = relative(outDir, htmlFile).replace(/\\/g, '/');
+    const markdownFileName = markdownFileNameFromHtmlFile(relativeHtmlPath);
+    const outputMarkdownPath = join(outDir, markdownFileName);
+    const page = { html: nextHtml, pagePath, siteUrl: config.site };
+    const existing = config.markdownPages?.replaceExisting
+      ? null
+      : await readAsset(markdownFileName);
+    const markdown = existing || generatePageMarkdown(page);
+    if (!markdown) continue;
 
-    for (const htmlFile of htmlFiles) {
-      const relativeHtmlPath = relative(outDir, htmlFile).replace(/\\/g, '/');
-      const pagePathForExclusion = pagePathFromOutputFile(outDir, htmlFile);
-
-      if (
-        isMarkdownPageExcluded(pagePathForExclusion, config.markdownPages?.exclude)
-      ) {
-        continue;
-      }
-
-      const markdownFileName = markdownFileNameFromHtmlFile(relativeHtmlPath);
-      const outputMarkdownPath = join(outDir, markdownFileName);
-      const html =
-        finalHtmlByFile.get(htmlFile) ?? (await readFile(htmlFile, 'utf8'));
-      const pagePath = pagePathFromOutputFile(outDir, htmlFile);
-      const markdownAbsoluteUrl = buildAbsoluteMarkdownUrl(config.site, pagePath);
-      const markdown = generatePageMarkdown({
-        html,
-        pagePath,
-        siteUrl: config.site,
-      });
-      const canonicalUrl =
-        resolveMarkdownCanonicalUrl({ html, pagePath, siteUrl: config.site }) ??
-        buildCanonicalUrl(config.site, pagePath);
-
-      if (!markdown) {
-        continue;
-      }
-
-      const existingMarkdown = await readTextFileIfExists(outputMarkdownPath);
-
-      if (existingMarkdown && !config.markdownPages?.replaceExisting) {
-        preservedMarkdownPages += 1;
-        markdownByUrl[markdownAbsoluteUrl] = existingMarkdown;
-        availableMarkdownUrls.add(markdownAbsoluteUrl);
-        markdownCanonicalEntries.push({
-          markdownPath: `/${markdownFileName}`,
-          canonicalUrl,
-        });
-
-        if (!config.validation?.disabled) {
-          validationResults.push(
-            ...validateMarkdownContent(existingMarkdown, pagePath)
-          );
-        }
-        continue;
-      }
-
-      if (write) {
-        await writeTextFile(outputMarkdownPath, markdown);
-      }
-      markdownByUrl[markdownAbsoluteUrl] = markdown;
-      availableMarkdownUrls.add(markdownAbsoluteUrl);
-      markdownCanonicalEntries.push({
-        markdownPath: `/${markdownFileName}`,
-        canonicalUrl,
-      });
-
-      if (!config.validation?.disabled) {
-        validationResults.push(...validateMarkdownContent(markdown, pagePath));
-      }
+    if (existing) {
+      preservedMarkdownPages += 1;
+      await copyPreservedAsset(outputMarkdownPath, existing);
+    } else {
       markdownPages += 1;
+      if (write) await writeTextFile(outputMarkdownPath, markdown);
     }
 
+    const url = buildAbsoluteMarkdownUrl(config.site, pagePath);
+    if (config.llmsFullTxt?.enabled) markdownByUrl[url] = markdown;
+    availableMarkdownUrls.add(url);
+    markdownCanonicalEntries.push({
+      markdownPath: `${basePath}/${markdownFileName}`,
+      canonicalUrl: resolveMarkdownCanonicalUrl(page) ?? buildCanonicalUrl(config.site, pagePath),
+    });
+    if (!config.validation?.disabled) {
+      validationResults.push(...validateMarkdownContent(markdown, pagePath));
+    }
+  }
+
+  if (markdownEnabled) {
     markdownPagesStatus =
       markdownPages > 0
         ? 'generated'
@@ -316,7 +285,7 @@ async function runGenerate(
 
     if (markdownCanonicalEntries.length > 0) {
       const outputHeadersPath = join(outDir, '_headers');
-      const existingHeaders = await readTextFileIfExists(outputHeadersPath);
+      const existingHeaders = await readAsset('_headers');
       const patchedHeaders = patchMarkdownCanonicalHeaders(
         existingHeaders,
         markdownCanonicalEntries
@@ -345,10 +314,11 @@ async function runGenerate(
 
   if (config.agentCard && config.agentCard.enabled !== false) {
     const outputAgentCardPath = join(outDir, A2A_AGENT_CARD_FILE_NAME);
-    const existingAgentCard = await readTextFileIfExists(outputAgentCardPath);
+    const existingAgentCard = await readAsset(A2A_AGENT_CARD_FILE_NAME);
 
     if (existingAgentCard && !config.agentCard?.replaceExisting) {
       agentCardStatus = 'preserved';
+      await copyPreservedAsset(outputAgentCardPath, existingAgentCard);
       if (!config.validation?.disabled) {
         validationResults.push(...validateAgentCardJson(existingAgentCard));
       }
@@ -384,7 +354,7 @@ async function runGenerate(
   if (advertiseLlmsTxt) {
     const llmsTxtContent = generateLlmsTxt(config);
     const outputLlmsPath = join(outDir, 'llms.txt');
-    const existingLlms = await readTextFileIfExists(outputLlmsPath);
+    const existingLlms = await readAsset('llms.txt');
 
     llmsTxtEntries = resolvedLlmsSections.reduce(
       (sum, section) => sum + section.entries.length,
@@ -394,6 +364,7 @@ async function runGenerate(
 
     if (existingLlms && !config.llmsTxt?.replaceExisting) {
       llmsTxtStatus = 'preserved';
+      await copyPreservedAsset(outputLlmsPath, existingLlms);
       if (!config.validation?.disabled) {
         validationResults.push(...validateLlmsTxt(existingLlms));
       }
@@ -415,7 +386,7 @@ async function runGenerate(
 
     if (llmsFullTxtContent) {
       const outputLlmsFullPath = join(outDir, 'llms-full.txt');
-      const existingLlmsFull = await readTextFileIfExists(outputLlmsFullPath);
+      const existingLlmsFull = await readAsset('llms-full.txt');
       llmsFullTxtEntries = countInlinedLlmsFullEntries(
         resolvedLlmsSections,
         markdownByUrl
@@ -423,6 +394,7 @@ async function runGenerate(
 
       if (existingLlmsFull && !config.llmsFullTxt.replaceExisting) {
         llmsFullTxtStatus = 'preserved';
+        await copyPreservedAsset(outputLlmsFullPath, existingLlmsFull);
         if (!config.validation?.disabled) {
           validationResults.push(...validateLlmsTxt(existingLlmsFull));
         }
@@ -445,7 +417,7 @@ async function runGenerate(
     crawlersConfigured = crawlerEntries.length;
 
     const outputRobotsPath = join(outDir, 'robots.txt');
-    const existingRobots = await readTextFileIfExists(outputRobotsPath);
+    const existingRobots = await readAsset('robots.txt');
 
     if (existingRobots && !config.validation?.disabled) {
       validationResults.push(...validateRobotsTxt(existingRobots, config.aiCrawlers));
@@ -466,7 +438,7 @@ async function runGenerate(
 
   if (isFeatureEnabled(config.contentSignalHeaders)) {
     const outputHeadersPath = join(outDir, '_headers');
-    const existingHeaders = await readTextFileIfExists(outputHeadersPath);
+    const existingHeaders = await readAsset('_headers');
     const patchedHeaders = patchHeadersFile(
       existingHeaders,
       config.contentSignalHeaders
@@ -510,10 +482,12 @@ async function runCheck(
   outDir: string,
   htmlFiles: string[]
 ): Promise<GenerateResult> {
+  const basePath = getSiteBasePath(config.site);
   const validationResults: ValidationResult[] = [];
   const resolvedLlmsSections = resolveLlmsTxtSections(config);
   const availableMarkdownUrls = new Set<string>();
   const markdownEnabled = isFeatureEnabled(config.markdownPages);
+  const missingMirrors: string[] = [];
 
   let markdownPages = 0;
 
@@ -524,15 +498,16 @@ async function runCheck(
     validationResults.push(...validateHtmlContent(html, pagePath));
     validationResults.push(...validateExistingJsonLd(html, pagePath));
 
-    // Configured schema with no JSON-LD on the page is a readiness gap (lenient
-    // warning so default check passes, but `--strict` can gate it).
-    if (
-      collectSchemasForPage(config, pagePath).length > 0 &&
-      !hasExistingJsonLdScripts(html)
-    ) {
+    // Apply the same type matching as generation, including @graph and arrays.
+    const schemas = collectSchemasForPage(config, pagePath);
+    const missing = schemas.length
+      ? filterJsonLdByExistingTypes(schemas.map(presetToJsonLd), html)
+      : [];
+    if (missing.length) {
+      const types = missing.map((schema) => schema['@type']).join(', ');
       validationResults.push({
         severity: 'warning',
-        message: 'Configured JSON-LD is missing from this page',
+        message: `Configured JSON-LD is missing from this page (${types})`,
         path: pagePath,
       });
     }
@@ -541,17 +516,19 @@ async function runCheck(
       markdownEnabled &&
       !isMarkdownPageExcluded(pagePath, config.markdownPages?.exclude)
     ) {
-      validationResults.push(...validateMarkdownAlternateLink(html, pagePath));
+      validationResults.push(...validateMarkdownAlternateLink(html, pagePath, basePath));
 
       const relativeHtmlPath = relative(outDir, htmlFile).replace(/\\/g, '/');
       const markdownFileName = markdownFileNameFromHtmlFile(relativeHtmlPath);
       const existingMarkdown = await readTextFileIfExists(
         join(outDir, markdownFileName)
       );
-      if (existingMarkdown) {
+      if (existingMarkdown !== null) {
         validationResults.push(...validateMarkdownContent(existingMarkdown, pagePath));
         availableMarkdownUrls.add(buildAbsoluteMarkdownUrl(config.site, pagePath));
         markdownPages += 1;
+      } else {
+        missingMirrors.push(markdownFileName);
       }
     }
   }
@@ -573,7 +550,7 @@ async function runCheck(
 
   const existingLlms = await readTextFileIfExists(join(outDir, 'llms.txt'));
   let llmsTxtStatus: GenerateResult['llmsTxtStatus'] = 'none';
-  if (existingLlms) {
+  if (existingLlms !== null) {
     validationResults.push(...validateLlmsTxt(existingLlms));
     llmsTxtStatus = 'preserved';
   } else if (config.llmsTxt) {
@@ -582,7 +559,7 @@ async function runCheck(
 
   let llmsFullTxtStatus: GenerateResult['llmsFullTxtStatus'] = 'none';
   const existingLlmsFull = await readTextFileIfExists(join(outDir, 'llms-full.txt'));
-  if (existingLlmsFull) {
+  if (existingLlmsFull !== null) {
     validationResults.push(...validateLlmsTxt(existingLlmsFull));
     llmsFullTxtStatus = 'preserved';
   } else if (config.llmsFullTxt?.enabled) {
@@ -593,33 +570,32 @@ async function runCheck(
   if (config.aiCrawlers) {
     const existingRobots = await readTextFileIfExists(join(outDir, 'robots.txt'));
     if (existingRobots) {
-      validationResults.push(...validateRobotsTxt(existingRobots, config.aiCrawlers));
+      for (const [bot, directive] of unmatchedCrawlerRules(existingRobots, config.aiCrawlers, true)) {
+        validationResults.push({
+          severity: 'warning',
+          message: `robots.txt does not match the configured '${directive}' rule for ${bot}`,
+        });
+      }
       robotsTxtStatus = 'preserved';
     } else {
       warnMissing('robots.txt');
     }
   }
 
-  // Count only pages that were eligible for a mirror: if every HTML page is
-  // listed in `markdownPages.exclude`, zero mirrors is the correct outcome and
-  // warning about it would be a false positive.
-  const mirrorablePageCount = htmlFiles.filter(
-    (htmlFile) =>
-      !isMarkdownPageExcluded(
-        pagePathFromOutputFile(outDir, htmlFile),
-        config.markdownPages?.exclude
-      )
-  ).length;
-
-  if (markdownEnabled && markdownPages === 0 && mirrorablePageCount > 0) {
-    warnMissing('markdown mirrors');
+  if (missingMirrors.length > 0 && markdownPages === 0) {
+    validationResults.push({
+      severity: 'warning',
+      message: 'Configured markdown mirrors are missing from the output directory',
+    });
+  } else {
+    for (const file of missingMirrors) warnMissing(`markdown mirror /${file}`);
   }
 
   let agentCardStatus: GenerateResult['agentCardStatus'] = 'none';
   const existingAgentCard = await readTextFileIfExists(
     join(outDir, A2A_AGENT_CARD_FILE_NAME)
   );
-  if (existingAgentCard) {
+  if (existingAgentCard !== null) {
     validationResults.push(...validateAgentCardJson(existingAgentCard));
     agentCardStatus = 'preserved';
   } else if (config.agentCard && config.agentCard.enabled !== false) {
@@ -632,6 +608,12 @@ async function runCheck(
     const existingHeaders = await readTextFileIfExists(join(outDir, '_headers'));
     if (existingHeaders) {
       contentSignalHeadersStatus = 'preserved';
+      if (!hasMatchingContentSignalHeaders(existingHeaders, config.contentSignalHeaders, basePath)) {
+        validationResults.push({
+          severity: 'warning',
+          message: '_headers does not match the configured Content-Signal path and directives',
+        });
+      }
     } else {
       warnMissing('_headers (Content-Signal)');
     }
@@ -692,25 +674,6 @@ function buildCanonicalUrl(siteUrl: string, pagePath: string): string {
   return pagePath === '/' ? `${base}/` : `${base}${pagePath}`;
 }
 
-function buildAbsoluteMarkdownUrl(siteUrl: string, pagePath: string): string {
-  const base = siteUrl.replace(/\/$/, '');
-  return pagePath === '/' ? `${base}/index.md` : `${base}${pagePath}.md`;
-}
-
-function countInlinedLlmsFullEntries(
-  sections: ReturnType<typeof resolveLlmsTxtSections>,
-  markdownByUrl: Record<string, string>
-): number {
-  return sections.reduce(
-    (sum, section) =>
-      sum +
-      section.entries.filter(
-        (entry) => Boolean(entry.markdownUrl && markdownByUrl[entry.markdownUrl])
-      ).length,
-    0
-  );
-}
-
 async function readTextFileIfExists(filePath: string): Promise<string | null> {
   try {
     return await readFile(filePath, 'utf8');
@@ -735,12 +698,6 @@ async function writeTextFile(filePath: string, content: string): Promise<void> {
 
 function isFeatureEnabled(config: { enabled?: boolean } | undefined): boolean {
   return Boolean(config && config.enabled !== false);
-}
-
-function hasMarkdownAlternateLink(html: string): boolean {
-  return /<link\b[^>]*rel=(['"])alternate\1[^>]*type=(['"])text\/markdown\2/i.test(
-    html
-  );
 }
 
 function ensureTrailingNewline(value: string): string {

@@ -48,6 +48,70 @@ afterEach(async () => {
 });
 
 describe('@agentmarkup/astro', () => {
+  it('uses the emitted llms.txt and starts each build with a clean report', async () => {
+    const root = await createFixture({
+      'dist/index.html': '<html><head><title>Home</title></head><body></body></html>',
+      'dist/llms.txt': '# Curated\n\n## Docs\n',
+    });
+    const integration = agentmarkup({
+      site: 'https://example.com/docs/',
+      name: 'Docs',
+      markdownPages: { enabled: true, replaceExisting: true },
+    });
+    const build = () => integration.hooks['astro:build:done']?.({
+      dir: pathToFileURL(join(root, 'dist/')), routes: [], pages: [{ pathname: '/' }],
+    } as AstroBuildDoneArgs);
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    await build();
+    const home = await readFile(join(root, 'dist/index.html'), 'utf8');
+    expect(home).toContain('href="/docs/llms.txt"');
+    expect(home).toContain('href="/docs/index.md"');
+    expect(log.mock.calls.flat().join('\n')).toContain('very little indexable HTML');
+
+    log.mockClear();
+    await writeFixtureFile(root, 'dist/index.html', home.replace('<body>', '<body>' + 'More details. '.repeat(10)));
+    await build();
+    const report = log.mock.calls.flat().join('\n');
+    expect(report).toContain('No issues found');
+    expect(report).toMatch(/Markdown pages generated \(1 files?\)/);
+    expect(await readFile(join(root, 'dist/_headers'), 'utf8')).toContain('/docs/index.md\n');
+  });
+
+  it('prefers emitted files and copies missing curated public assets without changing them', async () => {
+    const page = '<html><head><title>Home</title></head><body>Generated page</body></html>';
+    const root = await createFixture({
+      'dist/index.html': page,
+      'dist/guide/index.html': page,
+      'dist/index.md': '# Emitted home',
+      'public/index.md': '# Public home',
+      'public/guide.md': '# Public guide',
+      'public/llms-full.txt': '# Curated context',
+      'public/_headers': '/assets/*\n  Cache-Control: public\n',
+    });
+    const integration = agentmarkup({
+      site: 'https://example.com',
+      name: 'Example',
+      llmsTxt: { sections: [{ title: 'Docs', entries: [{ title: 'Guide', url: '/guide' }] }] },
+      llmsFullTxt: { enabled: true },
+      markdownPages: { enabled: true },
+    });
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    await integration.hooks['astro:config:done']?.({
+      config: { publicDir: pathToFileURL(join(root, 'public/')) },
+    } as AstroConfigDoneArgs);
+    await integration.hooks['astro:build:done']?.({
+      dir: pathToFileURL(join(root, 'dist/')), routes: [], pages: [],
+    } as AstroBuildDoneArgs);
+
+    const read = (file: string) => readFile(join(root, file), 'utf8');
+    expect(await read('dist/index.md')).toBe('# Emitted home');
+    expect(await read('dist/guide.md')).toBe('# Public guide');
+    expect(await read('dist/llms-full.txt')).toBe('# Curated context');
+    expect(await read('dist/_headers')).toContain('/guide.md');
+    expect(await read('public/index.md')).toBe('# Public home');
+    expect(await read('public/_headers')).toBe('/assets/*\n  Cache-Control: public\n');
+  });
+
   it('honours markdownPages.exclude for mirrors, alternate links and headers', async () => {
     const page = (title: string) =>
       `<html><head><title>${title}</title></head><body><main><h1>${title}</h1><p>Body copy substantial enough for a useful markdown mirror.</p></main></body></html>`;
@@ -484,6 +548,8 @@ describe('@agentmarkup/astro', () => {
 
     expect(homeHtml).toContain('type="text/plain"');
     expect(homeHtml).toContain('href="/llms.txt"');
+    expect(await readFile(join(root, 'dist/llms.txt'), 'utf8'))
+      .toBe(await readFile(join(root, 'public/llms.txt'), 'utf8'));
   });
 
   it('writes markdown canonical headers even without Content-Signal enabled', async () => {

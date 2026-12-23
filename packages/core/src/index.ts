@@ -87,6 +87,7 @@ export {
   matchesPage,
   normalizePagePath,
 } from './html.js';
+export { hasMarkdownAlternateLink } from './alternate-links.js';
 export {
   A2A_AGENT_CARD_PATH,
   A2A_AGENT_CARD_FILE_NAME,
@@ -103,9 +104,12 @@ export {
   resolveMarkdownCanonicalUrl,
 } from './generators/markdown.js';
 export {
+  buildAbsoluteMarkdownUrl,
+  countInlinedLlmsFullEntries,
   generateLlmsTxt,
   generateLlmsFullTxt,
   generateLlmsTxtDiscoveryLink,
+  getSiteBasePath,
   hasLlmsTxtDiscoveryLink,
   resolveLlmsTxtSections,
 } from './generators/llms-txt.js';

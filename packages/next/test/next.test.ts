@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
+import * as core from '@agentmarkup/core';
+import * as builtNext from '@agentmarkup/next';
 import type { NextAdapterLike } from '../src/types.js';
 import {
   AGENTMARKUP_NEXT_CONFIG_ENV,
@@ -15,6 +17,12 @@ import {
 
 const createdRoots: string[] = [];
 const tempFixturesDir = join(process.cwd(), 'test', '.tmp');
+
+it('re-exports every core helper from the built package entry', () => {
+  for (const [name, value] of Object.entries(core)) {
+    expect(Reflect.get(builtNext, name), name).toBe(value);
+  }
+});
 
 async function writeFixtureFile(
   root: string,
@@ -347,6 +355,7 @@ describe('@agentmarkup/next', () => {
       'out/index.html': `<html><head><title>Home</title>${preexisting}</head><body><main><h1>Home</h1><p>Welcome.</p></main></body></html>`,
     });
 
+    const consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
     await processNextBuildOutput(
       {
         site: 'https://example.com/docs',
@@ -382,6 +391,8 @@ describe('@agentmarkup/next', () => {
     );
 
     const homeHtml = await readFile(join(root, 'out', 'index.html'), 'utf8');
+    expect(consoleSpy.mock.calls.flat().join('\n')).not.toContain('markdown alternate link');
+    expect(await readFile(join(root, 'out', 'llms.txt'), 'utf8')).toContain('https://example.com/docs/index.md');
     expect(homeHtml.match(/type="text\/plain"/g)?.length ?? 0).toBe(1);
     expect(homeHtml.match(/type="text\/markdown"/g)?.length ?? 0).toBe(1);
   });

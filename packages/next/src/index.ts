@@ -1,6 +1,11 @@
 import { fileURLToPath } from 'node:url';
 import type { AgentMarkupConfig } from '@agentmarkup/core';
 import { generateContentSignalHeaderValue } from '@agentmarkup/core';
+import {
+  AGENTMARKUP_NEXT_CONFIG_ENV,
+  AGENTMARKUP_NEXT_PREVIOUS_ADAPTER_ENV,
+  encodeAgentmarkupConfig,
+} from './config.js';
 import type {
   NextConfigLike,
   NextHeaderRoute,
@@ -8,20 +13,18 @@ import type {
 } from './types.js';
 
 export * from '@agentmarkup/core';
+export * from './config.js';
 export { processNextBuildOutput } from './build.js';
 export type {
   NextConfigLike,
   NextHeader,
   NextHeaderRoute,
+  NextAdapterLike,
   NextAdapterContextLike,
   ProcessNextBuildOptions,
   ProcessNextBuildResult,
   AgentmarkupNextPluginResult,
 } from './types.js';
-
-export const AGENTMARKUP_NEXT_CONFIG_ENV = 'AGENTMARKUP_NEXT_CONFIG';
-export const AGENTMARKUP_NEXT_PREVIOUS_ADAPTER_ENV =
-  'AGENTMARKUP_NEXT_PREVIOUS_ADAPTER';
 
 export function withAgentmarkup(
   config: AgentMarkupConfig,
@@ -116,14 +119,6 @@ export function getAgentmarkupHeaders(
   }
 
   return routes;
-}
-
-export function encodeAgentmarkupConfig(config: AgentMarkupConfig): string {
-  return Buffer.from(JSON.stringify(config), 'utf8').toString('base64url');
-}
-
-export function decodeAgentmarkupConfig(encoded: string): AgentMarkupConfig {
-  return JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as AgentMarkupConfig;
 }
 
 function toNextSourcePattern(path: string): string {

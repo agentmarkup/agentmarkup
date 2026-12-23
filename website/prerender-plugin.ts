@@ -8,7 +8,7 @@ import {
   isMarkdownPageExcluded,
   markdownFileNameFromHtmlFile,
   normalizePagePath,
-} from '../packages/core/dist/index.js'
+} from '@agentmarkup/core'
 
 /**
  * Single source of truth for `markdownPages.exclude`. vite.config.ts feeds this
@@ -100,7 +100,7 @@ export function websitePrerender(): Plugin {
 
                 nextHtml = html.replace(
                   EMPTY_ROOT_RE,
-                  `<div id="root">${prerenderedHtml}</div>`,
+                  () => `<div id="root">${prerenderedHtml}</div>`,
                 )
               }
             }

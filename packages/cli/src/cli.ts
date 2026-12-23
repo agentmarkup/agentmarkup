@@ -145,22 +145,13 @@ export async function run(
     return 1;
   }
 
-  report(result);
-
-  if (mode === 'check') {
-    if (result.errorCount > 0) {
-      return 1;
-    }
-    if (args.strict && result.warningCount > 0) {
-      return 1;
-    }
-    return 0;
-  }
-
-  return 0;
+  const failed = mode === 'check' &&
+    (result.errorCount > 0 || (args.strict && result.warningCount > 0));
+  report(result, failed);
+  return failed ? 1 : 0;
 }
 
-function report(result: ProcessStaticOutputResult): void {
+function report(result: ProcessStaticOutputResult, failed: boolean): void {
   if (result.mode === 'check') {
     for (const finding of result.validationResults) {
       const prefix = finding.severity === 'error' ? 'error' : 'warning';
@@ -168,7 +159,7 @@ function report(result: ProcessStaticOutputResult): void {
       process.stdout.write(`  ${prefix}: ${finding.message}${where}\n`);
     }
     const status =
-      result.errorCount > 0 ? 'FAILED' : result.warningCount > 0 ? 'PASSED (warnings)' : 'PASSED';
+      failed ? 'FAILED' : result.warningCount > 0 ? 'PASSED (warnings)' : 'PASSED';
     process.stdout.write(
       `\nagentmarkup check ${status} — ${result.htmlFilesProcessed} page(s), ${result.errorCount} error(s), ${result.warningCount} warning(s)\n`
     );

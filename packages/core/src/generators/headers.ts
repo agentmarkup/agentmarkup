@@ -60,17 +60,26 @@ export function patchHeadersFile(
   existing: string | null,
   config: ContentSignalHeadersConfig = {},
   options: {
+    /** Framework mount point for the Content-Signal rule. Mirror paths are already public paths. */
+    contentSignalBasePath?: string;
     markdownCanonicalEntries?: MarkdownCanonicalHeaderEntry[];
   } = {}
 ): string {
   let nextHeaders = existing;
 
   if (config.enabled !== false) {
+    const signalConfig = {
+      ...config,
+      path: mountedSignalPath(
+        normalizeContentSignalPath(config.path ?? '/*'),
+        options.contentSignalBasePath
+      ),
+    };
     nextHeaders = patchManagedHeadersBlock(nextHeaders, {
       markerStart: CONTENT_SIGNAL_MARKER_START,
       markerEnd: CONTENT_SIGNAL_MARKER_END,
-      block: generateContentSignalHeaders(config),
-      matches: (headers) => hasMatchingContentSignalHeaders(headers, config),
+      block: generateContentSignalHeaders(signalConfig),
+      matches: (headers) => hasMatchingContentSignalHeaders(headers, signalConfig),
     });
   }
 
@@ -171,16 +180,25 @@ function patchManagedHeadersBlock(
   return ensureTrailingNewline(`${existing.trimEnd()}\n\n${options.block}`);
 }
 
-function hasMatchingContentSignalHeaders(
+function mountedSignalPath(path: string, basePath = ''): string {
+  const base = basePath.replace(/\/$/, '');
+  if (!base || path === base || path.startsWith(`${base}/`)) return path;
+  if (path === '/') return base;
+  return `${base}${path.startsWith('/') ? path : `/${path}`}`;
+}
+
+export function hasMatchingContentSignalHeaders(
   existing: string,
-  config: ContentSignalHeadersConfig
+  config: ContentSignalHeadersConfig = {},
+  basePath = ''
 ): boolean {
   const path = normalizeContentSignalPath(config.path ?? '/*');
-  const expectedValue = generateContentSignalHeaderValue(config).toLowerCase();
+  // A static export can use the configured path or the framework's mounted path.
+  const mountedPath = mountedSignalPath(path, basePath);
+  const expectedValue = sortedDirectives(generateContentSignalHeaderValue(config));
   const lines = existing.split('\n');
 
   let currentPath: string | null = null;
-  let hasExpectedValue = false;
 
   for (const line of lines) {
     const trimmed = line.trim();
@@ -196,15 +214,22 @@ function hasMatchingContentSignalHeaders(
     }
 
     if (
-      currentPath === path &&
+      (currentPath === path || currentPath === mountedPath) &&
       /^Content-Signal:/i.test(trimmed) &&
-      trimmed.slice('Content-Signal:'.length).trim().toLowerCase() === expectedValue
+      sortedDirectives(trimmed.slice('Content-Signal:'.length)) === expectedValue
     ) {
-      hasExpectedValue = true;
+      return true;
     }
   }
 
-  return hasExpectedValue;
+  return false;
+}
+
+function sortedDirectives(value: string): string {
+  return value.toLowerCase().split(',')
+    .map((pair) => pair.split('=').map((part) => part.trim()).join('='))
+    .sort()
+    .join(',');
 }
 
 function normalizeContentSignalDirective(

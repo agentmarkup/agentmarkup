@@ -4,7 +4,7 @@ import {
   AGENTMARKUP_NEXT_CONFIG_ENV,
   AGENTMARKUP_NEXT_PREVIOUS_ADAPTER_ENV,
   decodeAgentmarkupConfig,
-} from './index.js';
+} from './config.js';
 import type {
   NextAdapterContextLike,
   NextAdapterLike,

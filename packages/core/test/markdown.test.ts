@@ -7,6 +7,50 @@ import {
 import { isMarkdownPageExcluded } from '../src/html.js';
 
 describe('generatePageMarkdown', () => {
+  it('keeps literal token names and fences nested Markdown examples safely', () => {
+    const example = '```js\n  log(1);\n```\n\n\n- https://example.com/';
+    const markdown = generatePageMarkdown({
+      html: [
+        '<main><p>@@AGENTMARKUP_CODE_0@@ <code>real</code></p>',
+        '<p>@@AGENTMARKUP_PRE_0@@ @@AGENTMARKUP_BLOCK_0@@</p>',
+        `<pre><code class="language-markdown">${example}</code></pre></main>`,
+      ].join(''),
+    });
+
+    expect(markdown).toContain('@@AGENTMARKUP_CODE_0@@ `real`');
+    expect(markdown).toContain('@@AGENTMARKUP_PRE_0@@ @@AGENTMARKUP_BLOCK_0@@');
+    expect(markdown).toContain(['````markdown', example, '````'].join('\n'));
+  });
+
+  it('keeps literal replacement strings, whitespace and highlighted numbers in code examples', () => {
+    const markdown = generatePageMarkdown({
+      html: [
+        '<main><p>Use <code>$&amp;</code> or <code>$$</code> as a replacement.</p>',
+        '<pre><code class="language-python">if ok:\n    print("Hello   there")\n    return <span>42</span></code></pre>',
+        '<pre><code>cost = "$$"\nmatch = "$&amp;"</code></pre>',
+        '<p>Still   ordinary prose.</p></main>',
+      ].join(''),
+    });
+
+    expect(markdown).toBe([
+      'Use `$&` or `$$` as a replacement.',
+      '',
+      '```python',
+      'if ok:',
+      '    print("Hello   there")',
+      '    return 42',
+      '```',
+      '',
+      '```',
+      'cost = "$$"',
+      'match = "$&"',
+      '```',
+      '',
+      'Still ordinary prose.',
+      '',
+    ].join('\n'));
+  });
+
   it('converts page content into markdown and strips navigation chrome', () => {
     const markdown = generatePageMarkdown({
       html: [
@@ -105,6 +149,7 @@ describe('generatePageMarkdown', () => {
     expect(markdown).toContain('First paragraph.');
     expect(markdown).toContain('Second paragraph.');
     expect(markdown).not.toContain('Copy');
+    expect(markdown).not.toContain('2const');
     expect(markdown).not.toContain('123456');
     expect(markdown).not.toContain('234567');
     expect(markdown).toContain('const answer = 42;');

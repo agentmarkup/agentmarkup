@@ -1,4 +1,5 @@
 import { markdownHrefForPagePath } from '../html.js';
+import { escapeAttribute } from '../alternate-links.js';
 
 export interface PageMarkdownOptions {
   html: string;
@@ -19,8 +20,8 @@ const LAYOUT_TAGS_RE = /<(nav|header|footer|aside)\b[^>]*>[\s\S]*?<\/\1>/gi;
 const NOSCRIPT_RE = /<noscript\b[^>]*>([\s\S]*?)<\/noscript>/gi;
 const UI_CHROME_RE = [
   /<button\b[^>]*class=(['"])[^'"]*copy-btn[^'"]*\1[^>]*>[\s\S]*?<\/button>/gi,
-  /<span\b[^>]*class=(['"])[^'"]*line-numbers[^'"]*\1[^>]*>[\s\S]*?<\/span>/gi,
-  /<span\b[^>]*>\s*\d+\s*<\/span>/gi,
+  // Remove the gutter as a unit. Numeric spans outside it may be real code or data.
+  /<span\b[^>]*class=(['"])[^'"]*line-numbers[^'"]*\1[^>]*>(?:\s*<span\b[^>]*>[^<]*<\/span>)*[^<]*<\/span>/gi,
   /<[^>]+\baria-hidden=(['"])true\1[^>]*>[\s\S]*?<\/[^>]+>/gi,
 ];
 const ENTITY_MAP: Record<string, string> = {
@@ -72,8 +73,8 @@ export function generatePageMarkdown(options: PageMarkdownOptions): string {
   return output ? `${output}\n` : '';
 }
 
-export function generateMarkdownAlternateLink(pagePath: string): string {
-  const href = markdownHrefForPagePath(pagePath);
+export function generateMarkdownAlternateLink(pagePath: string, basePath = ''): string {
+  const href = markdownHrefForPagePath(pagePath, basePath);
   return `<link rel="alternate" type="text/markdown" href="${escapeAttribute(
     href
   )}" title="Markdown version of this page" />`;
@@ -210,15 +211,15 @@ function htmlFragmentToMarkdown(html: string): string {
     return '';
   }
 
+  // Protect literal examples of the placeholders used during conversion.
+  const source = html.replaceAll('@@AGENTMARKUP_', '@@AGENTMARKUP_LITERAL_');
   const preBlocks: string[] = [];
-  let working = html.replace(PRE_BLOCK_RE, (_match, inner) => {
-    const fence = `@@AGENTMARKUP_PRE_${preBlocks.length}@@`;
-    const codeBlock = extractCodeBlock(inner);
-    const fenceMarker = codeBlock.language
-      ? `\n\`\`\`${codeBlock.language}\n${codeBlock.code}\n\`\`\`\n`
-      : `\n\`\`\`\n${codeBlock.code}\n\`\`\`\n`;
-    preBlocks.push(codeBlock.code ? fenceMarker : '');
-    return fence;
+  let working = source.replace(PRE_BLOCK_RE, (_match, inner) => {
+    const code = renderCodeBlock(inner);
+    if (!code) return '';
+    const token = `@@AGENTMARKUP_PRE_${preBlocks.length}@@`;
+    preBlocks.push(code);
+    return `\n\n${token}\n\n`;
   });
 
   working = working
@@ -262,11 +263,11 @@ function htmlFragmentToMarkdown(html: string): string {
 
   working = stripResidualTagsPreservingMarkdown(working);
 
-  for (let index = 0; index < preBlocks.length; index += 1) {
-    working = working.replace(`@@AGENTMARKUP_PRE_${index}@@`, preBlocks[index]);
-  }
-
-  return normalizeMarkdown(working);
+  // Restore code after prose whitespace normalization. Replacement callbacks
+  // keep dollar sequences such as $& and $$ literal in the source.
+  return working
+    .replace(/@@AGENTMARKUP_PRE_(\d+)@@/g, (token, index) => preBlocks[index] ?? token)
+    .replaceAll('@@AGENTMARKUP_LITERAL_', '@@AGENTMARKUP_');
 }
 
 function renderInline(html: string): string {
@@ -298,14 +299,10 @@ function renderInline(html: string): string {
 
   working = decodeHtmlEntities(working);
 
-  for (let index = 0; index < inlineCodeTokens.length; index += 1) {
-    working = working.replace(
-      `@@AGENTMARKUP_CODE_${index}@@`,
-      inlineCodeTokens[index]
-    );
-  }
-
-  return normalizeInlineText(working);
+  return normalizeInlineText(working).replace(
+    /@@AGENTMARKUP_CODE_(\d+)@@/g,
+    (token, index) => inlineCodeTokens[index] ?? token
+  );
 }
 
 function stripResidualTagsPreservingMarkdown(markdownishHtml: string): string {
@@ -328,14 +325,10 @@ function stripResidualTagsPreservingMarkdown(markdownishHtml: string): string {
       .replace(/<[^>]+>/g, ' ')
   );
 
-  for (let index = 0; index < preservedBlocks.length; index += 1) {
-    working = working.replace(
-      `@@AGENTMARKUP_BLOCK_${index}@@`,
-      preservedBlocks[index]
-    );
-  }
-
-  return working;
+  return normalizeMarkdown(working).replace(
+    /@@AGENTMARKUP_BLOCK_(\d+)@@/g,
+    (token, index) => preservedBlocks[index] ?? token
+  );
 }
 
 function normalizeMarkdown(markdown: string): string {
@@ -420,43 +413,18 @@ function decodeNumericEntity(
   return String.fromCodePoint(codePoint);
 }
 
-function extractCodeBlock(innerHtml: string): {
-  code: string;
-  language: string | null;
-} {
-  const languageMatch = innerHtml.match(
-    /\b(?:language|lang)-([a-z0-9#+-]+)/i
-  );
-  const withoutLineNumbers = innerHtml
-    .replace(
-      /<span\b[^>]*class=(['"])[^'"]*line-numbers[^'"]*\1[^>]*>[\s\S]*?<\/span>/gi,
-      ''
-    )
-    .replace(/<[^>]+\baria-hidden=(['"])true\1[^>]*>[\s\S]*?<\/[^>]+>/gi, '')
-    .replace(/<br\s*\/?>/gi, '\n');
-
-  const code = normalizeCodeBlockText(
-    decodeHtmlEntities(stripTags(withoutLineNumbers))
-  );
-
-  return {
-    code,
-    language: languageMatch?.[1]?.toLowerCase() ?? null,
-  };
-}
-
-function normalizeCodeBlockText(value: string): string {
-  return value
-    .replace(/\r/g, '')
-    .replace(/[ \t]+\n/g, '\n')
-    .replace(/\n{3,}/g, '\n\n')
+function renderCodeBlock(innerHtml: string): string {
+  const language = innerHtml.match(/\b(?:language|lang)-([a-z0-9#+-]+)/i)?.[1];
+  const code = decodeHtmlEntities(stripTags(innerHtml.replace(/<br\s*\/?>/gi, '\n')))
+    .replace(/\r\n?/g, '\n')
     .trimEnd();
-}
+  if (!code) return '';
 
-function escapeAttribute(value: string): string {
-  return value
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+  // Markdown examples can themselves contain fenced blocks.
+  let length = 3;
+  for (const [run] of code.matchAll(/`{3,}/g)) {
+    length = Math.max(length, run.length + 1);
+  }
+  const fence = '`'.repeat(length);
+  return [fence + (language?.toLowerCase() ?? ''), code, fence].join('\n');
 }

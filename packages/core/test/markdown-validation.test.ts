@@ -7,6 +7,25 @@ import {
 import { resolveLlmsTxtSections } from '../src/generators/llms-txt.js';
 
 describe('markdown validation helpers', () => {
+  it('finds a matching alternate regardless of attribute order, escaping or earlier alternates', () => {
+    const html = [
+      '<link rel="alternate" type="text/markdown" href="/other.md">',
+      '<link href="/a&amp;b.md" type = "text/markdown" rel="alternate">',
+    ].join('');
+    expect(validateMarkdownAlternateLink(html, '/a&b')).toEqual([]);
+    expect(validateMarkdownAlternateLink(`<!-- ${html} -->`, '/a&b')[0]?.message).toContain('missing');
+  });
+
+  it('checks the emitted file independently of queries and anchors', () => {
+    const sections = resolveLlmsTxtSections({
+      site: 'https://example.com',
+      name: 'Example',
+      llmsTxt: { sections: [{ title: 'Docs', entries: [{ title: 'Start', url: '/start?lang=en#first' }] }] },
+      markdownPages: { enabled: true },
+    });
+    expect(validateLlmsTxtMarkdownCoverage(sections, new Set(['https://example.com/start.md']))).toEqual([]);
+  });
+
   it('warns when a markdown mirror is too thin', () => {
     const results = validateMarkdownContent(
       ['# Guide', '', '> Summary', '', 'Source: https://example.com/guide/', '', 'Tiny.'].join('\n'),

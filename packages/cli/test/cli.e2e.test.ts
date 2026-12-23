@@ -70,6 +70,39 @@ afterEach(async () => {
 });
 
 describe('@agentmarkup/cli generate', () => {
+  it('keeps links, headers and inlined content aligned under a site base path on repeated runs', async () => {
+    const body = 'This is a substantial example of a guide to installing and configuring the published package.';
+    const fixture = await createFixture({
+      'agentmarkup.config.mjs': `export default {
+        site: 'https://example.com/docs/', name: 'Docs',
+        markdownPages: { enabled: true }, llmsFullTxt: { enabled: true },
+        llmsTxt: { sections: [{ title: 'Docs', entries: [
+          { title: 'Home', url: '/' }, { title: 'Guide', url: '/guide/#start' },
+        ] }] },
+      };`,
+      'dist/index.html': `<html><head><title>Docs</title></head><body>${body}</body></html>`,
+      'dist/guide/index.html': [
+        '<html><head><title>Guide</title>',
+        '<link type="text/plain" href="/docs/llms.txt" rel="alternate">',
+        '<link href="/docs/guide.md" rel="alternate" type="text/markdown">',
+        `</head><body>${body}</body></html>`,
+      ].join(''),
+    });
+    expect(await run(['generate'], { cwd: fixture.root })).toBe(0);
+    expect(await run(['generate'], { cwd: fixture.root })).toBe(0);
+    const home = await readFile(join(fixture.outDir, 'index.html'), 'utf8');
+    expect(home).toContain('href="/docs/index.md"');
+    expect(home).toContain('href="/docs/llms.txt"');
+    const guide = await readFile(join(fixture.outDir, 'guide/index.html'), 'utf8');
+    expect(guide.match(/<link /g)).toHaveLength(2);
+    expect(await readFile(join(fixture.outDir, '_headers'), 'utf8')).toContain('/docs/guide.md\n');
+    expect(await readFile(join(fixture.outDir, 'llms.txt'), 'utf8')).toContain('https://example.com/docs/index.md');
+    const full = await readFile(join(fixture.outDir, 'llms-full.txt'), 'utf8');
+    expect(full).toContain('### Home');
+    expect(full).toContain('### Guide');
+    expect(await run(['check', '--strict'], { cwd: fixture.root })).toBe(0);
+  });
+
   it('writes the full machine-readable surface and injects HTML', async () => {
     const fixture = await createFixture({
       'agentmarkup.config.mjs': BASE_CONFIG,
@@ -206,7 +239,80 @@ describe('@agentmarkup/cli check', () => {
     });
 
     expect(await run(['check'], { cwd: fixture.root })).toBe(0);
+    expect(process.stdout.write).toHaveBeenLastCalledWith(expect.stringContaining('PASSED (warnings)'));
     expect(await run(['check', '--strict'], { cwd: fixture.root })).toBe(1);
+    expect(process.stdout.write).toHaveBeenLastCalledWith(expect.stringContaining('check FAILED'));
+  });
+
+  it('catches a single missing mirror even when the page is absent from llms.txt', async () => {
+    const withMirror = (title: string, href: string) => page(title).replace(
+      '</head>', `<link rel="alternate" type="text/markdown" href="${href}"></head>`
+    );
+    const fixture = await createFixture({
+      'agentmarkup.config.mjs': `export default {
+        site: 'https://example.com', name: 'Example',
+        markdownPages: { enabled: true, exclude: ['/404'] },
+      };`,
+      'dist/index.html': withMirror('Home', '/index.md'),
+      'dist/index.md': 'Useful content. '.repeat(10),
+      'dist/docs/index.html': withMirror('Docs', '/docs.md'),
+      'dist/404.html': page('Not found'),
+    });
+    expect(await run(['check', '--strict'], { cwd: fixture.root })).toBe(1);
+    expect(process.stdout.write).toHaveBeenCalledWith(expect.stringContaining('docs.md'));
+    expect(existsSync(join(fixture.outDir, 'docs.md'))).toBe(false);
+    await writeFixtureFile(fixture.outDir, 'docs.md', 'Another useful paragraph. '.repeat(5));
+    expect(await run(['check', '--strict'], { cwd: fixture.root })).toBe(0);
+  });
+
+  it('accepts a mounted Content-Signal rule but rejects an unrelated path', async () => {
+    const fixture = await createFixture({
+      'agentmarkup.config.mjs': `export default {
+        site: 'https://example.com/docs/', name: 'Docs',
+        contentSignalHeaders: { enabled: true },
+      };`,
+      'dist/index.html': page('Home'),
+    });
+    for (const [path, status] of [['/docs/*', 0], ['/*', 0], ['/docs-other/*', 1]] as const) {
+      await writeFixtureFile(fixture.outDir, '_headers',
+        `${path}\n  Content-Signal: ai-train=yes, search=yes, ai-input=yes\n`);
+      expect(await run(['check', '--strict'], { cwd: fixture.root }), path).toBe(status);
+    }
+  });
+
+  it('checks published crawler rules and Content-Signal values even when the files exist', async () => {
+    const fixture = await createFixture({
+      'agentmarkup.config.mjs': `export default {
+        site: 'https://example.com', name: 'Example',
+        aiCrawlers: { GPTBot: 'disallow', 'OAI-SearchBot': 'allow' },
+        contentSignalHeaders: { enabled: true, aiTrain: 'no' },
+      };`,
+      'dist/index.html': page('Home'),
+      'dist/robots.txt': 'User-agent: *\nAllow: /\n',
+      'dist/_headers': '/*\n  X-Other: yes\n',
+    });
+    expect(await run(['check'], { cwd: fixture.root })).toBe(0);
+    expect(await run(['check', '--strict'], { cwd: fixture.root })).toBe(1);
+    expect(process.stdout.write).toHaveBeenCalledWith(expect.stringContaining('GPTBot'));
+    expect(process.stdout.write).toHaveBeenCalledWith(expect.stringContaining('Content-Signal'));
+    expect(await run(['generate'], { cwd: fixture.root })).toBe(0);
+    expect(await run(['check', '--strict'], { cwd: fixture.root })).toBe(0);
+
+    const robots = await readFile(join(fixture.outDir, 'robots.txt'), 'utf8');
+    await writeFixtureFile(fixture.outDir, 'robots.txt', robots.replace('Disallow: /', 'Allow: /'));
+    expect(await run(['check', '--strict'], { cwd: fixture.root })).toBe(1);
+    await writeFixtureFile(fixture.outDir, 'robots.txt', robots);
+    await writeFixtureFile(fixture.outDir, '_headers', '/*\n  Content-Signal: ai-train=yes, search=yes, ai-input=yes\n');
+    expect(await run(['check', '--strict'], { cwd: fixture.root })).toBe(1);
+  });
+
+  it.each(['llms.txt', 'llms-full.txt', '.well-known/agent-card.json'])('fails on an empty %s already on disk', async (file) => {
+    const fixture = await createFixture({
+      'agentmarkup.config.mjs': `export default { site: 'https://example.com', name: 'Example' };`,
+      'dist/index.html': page('Home'),
+      [`dist/${file}`]: '',
+    });
+    expect(await run(['check'], { cwd: fixture.root })).toBe(1);
   });
 
   it('warns on missing configured artifacts (lenient by default, gated under --strict)', async () => {
@@ -246,6 +352,17 @@ describe('@agentmarkup/cli check', () => {
 
     expect(await run(['check'], { cwd: fixture.root })).toBe(0);
     expect(await run(['check', '--strict'], { cwd: fixture.root })).toBe(1);
+
+    const otherSchema = '<script type="application/ld+json">{"@type":"Thing"}</script>';
+    const html = page('Home').replace('</head>', otherSchema + '</head>');
+    await writeFixtureFile(fixture.outDir, 'index.html', html);
+    expect(await run(['check', '--strict'], { cwd: fixture.root })).toBe(1);
+    expect(process.stdout.write).toHaveBeenCalledWith(expect.stringContaining('WebSite'));
+    expect(await readFile(join(fixture.outDir, 'index.html'), 'utf8')).toBe(html);
+
+    const graph = '<script type = "application/ld+json">{"@graph":[{"@type":"WebSite","name":"Example","url":"https://example.com"}]}</script>';
+    await writeFixtureFile(fixture.outDir, 'index.html', html.replace('</head>', graph + '</head>'));
+    expect(await run(['check', '--strict'], { cwd: fixture.root })).toBe(0);
   });
 
   it('gates configured-but-missing Content-Signal _headers under --strict', async () => {

@@ -3,16 +3,22 @@ import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import {
   A2A_AGENT_CARD_FILE_NAME,
+  buildAbsoluteMarkdownUrl,
   collectSchemasForPage,
+  countInlinedLlmsFullEntries,
   filterJsonLdByExistingTypes,
   generateAgentCard,
   generateLlmsFullTxt,
   generateLlmsTxt,
+  generateLlmsTxtDiscoveryLink,
+  generateMarkdownAlternateLink,
   generatePageMarkdown,
   isMarkdownPageExcluded,
   resolveMarkdownCanonicalUrl,
   generateJsonLdTags,
   hasExistingJsonLdScripts,
+  hasLlmsTxtDiscoveryLink,
+  hasMarkdownAlternateLink,
   injectHeadContent,
   injectJsonLdTags,
   markdownHrefForPagePath,
@@ -29,6 +35,7 @@ import {
   validateHtmlContent,
   validateLlmsTxt,
   validateLlmsTxtMarkdownCoverage,
+  validateMarkdownAlternateLink,
   validateMarkdownContent,
   validateRobotsTxt,
   validateSchema,
@@ -77,7 +84,7 @@ export async function processNextBuildOutput(
   const resolvedLlmsSections = resolveLlmsTxtSections(config);
   const markdownByUrl: Record<string, string> = {};
   const availableMarkdownUrls = new Set<string>();
-  const publicLlmsTxtPath = buildPublicLlmsTxtPath(nextConfig);
+  const basePath = normalizeBasePath(nextConfig.basePath);
   const advertiseLlmsTxt =
     Boolean(config.llmsTxt) ||
     (await readFirstExisting([
@@ -104,27 +111,17 @@ export async function processNextBuildOutput(
     const html = await readFile(htmlFile.filePath, 'utf8');
     let nextHtml = html;
     const schemas = collectSchemasForPage(config, htmlFile.pagePath);
-    const hasExistingJsonLd = hasExistingJsonLdScripts(nextHtml);
 
     if (!config.validation?.disabled) {
       validationResults.push(...validateHtmlContent(nextHtml, htmlFile.pagePath));
       validationResults.push(...validateExistingJsonLd(nextHtml, htmlFile.pagePath));
     }
 
-    if (
-      advertiseLlmsTxt &&
-      !hasLlmsTxtDiscoveryLink(nextHtml, publicLlmsTxtPath)
-    ) {
-      nextHtml = injectHeadContent(
-        nextHtml,
-        buildLlmsTxtDiscoveryLink(publicLlmsTxtPath)
-      );
+    if (advertiseLlmsTxt && !hasLlmsTxtDiscoveryLink(nextHtml, basePath)) {
+      nextHtml = injectHeadContent(nextHtml, generateLlmsTxtDiscoveryLink(basePath));
     }
 
-    const publicMarkdownPath = buildPublicMarkdownPath(
-      htmlFile.pagePath,
-      htmlFile.publicPagePath
-    );
+    const publicMarkdownPath = markdownHrefForPagePath(htmlFile.pagePath, basePath);
     if (
       isFeatureEnabled(config.markdownPages) &&
       !isMarkdownPageExcluded(htmlFile.pagePath, config.markdownPages?.exclude) &&
@@ -132,7 +129,7 @@ export async function processNextBuildOutput(
     ) {
       nextHtml = injectHeadContent(
         nextHtml,
-        buildMarkdownAlternateLink(publicMarkdownPath)
+        generateMarkdownAlternateLink(htmlFile.pagePath, basePath)
       );
     }
 
@@ -142,11 +139,7 @@ export async function processNextBuildOutput(
       !isMarkdownPageExcluded(htmlFile.pagePath, config.markdownPages?.exclude)
     ) {
       validationResults.push(
-        ...validateMarkdownAlternateLinkForHref(
-          nextHtml,
-          publicMarkdownPath,
-          htmlFile.pagePath
-        )
+        ...validateMarkdownAlternateLink(nextHtml, htmlFile.pagePath, basePath)
       );
     }
 
@@ -154,7 +147,7 @@ export async function processNextBuildOutput(
       if (
         config.validation?.warnOnMissingSchema &&
         !config.validation.disabled &&
-        !hasExistingJsonLd
+        !hasExistingJsonLdScripts(nextHtml)
       ) {
         validationResults.push({
           severity: 'warning',
@@ -244,13 +237,10 @@ export async function processNextBuildOutput(
 
       if (existingMarkdown && !config.markdownPages?.replaceExisting) {
         preservedMarkdownPages += 1;
-        markdownByUrl[markdownAbsoluteUrl] = existingMarkdown;
+        if (config.llmsFullTxt?.enabled) markdownByUrl[markdownAbsoluteUrl] = existingMarkdown;
         availableMarkdownUrls.add(markdownAbsoluteUrl);
         markdownCanonicalEntries.push({
-          markdownPath: buildPublicMarkdownPath(
-            htmlFile.pagePath,
-            htmlFile.publicPagePath
-          ),
+          markdownPath: markdownHrefForPagePath(htmlFile.pagePath, basePath),
           canonicalUrl,
         });
 
@@ -267,13 +257,10 @@ export async function processNextBuildOutput(
       }
 
       await writeTextFile(outputMarkdownPath, markdown);
-      markdownByUrl[markdownAbsoluteUrl] = markdown;
+      if (config.llmsFullTxt?.enabled) markdownByUrl[markdownAbsoluteUrl] = markdown;
       availableMarkdownUrls.add(markdownAbsoluteUrl);
       markdownCanonicalEntries.push({
-        markdownPath: buildPublicMarkdownPath(
-          htmlFile.pagePath,
-          htmlFile.publicPagePath
-        ),
+        markdownPath: markdownHrefForPagePath(htmlFile.pagePath, basePath),
         canonicalUrl,
       });
 
@@ -459,16 +446,13 @@ export async function processNextBuildOutput(
         ]
       : [outputHeadersPath]
   );
-  const nextHeadersConfig = withBasePathContentSignalConfig(
-    config.contentSignalHeaders,
-    nextConfig.basePath
-  );
 
   if (isFeatureEnabled(config.contentSignalHeaders) || markdownCanonicalEntries.length > 0) {
     let patchedHeaders: string;
 
     if (isFeatureEnabled(config.contentSignalHeaders)) {
-      patchedHeaders = patchHeadersFile(existingHeaders, nextHeadersConfig, {
+      patchedHeaders = patchHeadersFile(existingHeaders, config.contentSignalHeaders, {
+        contentSignalBasePath: basePath,
         markdownCanonicalEntries,
       });
     } else {
@@ -692,25 +676,6 @@ function buildCanonicalUrl(siteUrl: string, pagePath: string): string {
   return pagePath === '/' ? `${base}/` : `${base}${pagePath}`;
 }
 
-function buildAbsoluteMarkdownUrl(siteUrl: string, pagePath: string): string {
-  const base = siteUrl.replace(/\/$/, '');
-  return pagePath === '/' ? `${base}/index.md` : `${base}${pagePath}.md`;
-}
-
-function countInlinedLlmsFullEntries(
-  sections: ReturnType<typeof resolveLlmsTxtSections>,
-  markdownByUrl: Record<string, string>
-): number {
-  return sections.reduce(
-    (sum, section) =>
-      sum +
-      section.entries.filter(
-        (entry) => Boolean(entry.markdownUrl && markdownByUrl[entry.markdownUrl])
-      ).length,
-    0
-  );
-}
-
 async function writeTextFile(filePath: string, content: string): Promise<void> {
   await mkdir(dirname(filePath), { recursive: true });
   await writeFile(filePath, ensureTrailingNewline(content), 'utf8');
@@ -827,28 +792,6 @@ function resolveOutputFilePath(projectDir: string, filePath: string): string {
   return resolveContainedPath(projectDir, filePath, 'Next output file');
 }
 
-function buildPublicLlmsTxtPath(nextConfig: NextConfigLike): string {
-  const basePath = normalizeBasePath(nextConfig.basePath);
-  return basePath ? `${basePath}/llms.txt` : '/llms.txt';
-}
-
-function buildPublicMarkdownPath(
-  pagePath: string,
-  publicPagePath: string
-): string {
-  const normalizedPublicPagePath = normalizePagePath(publicPagePath);
-
-  if (pagePath === '/') {
-    return normalizedPublicPagePath === '/'
-      ? '/index.md'
-      : `${normalizedPublicPagePath}/index.md`;
-  }
-
-  return normalizedPublicPagePath === '/'
-    ? `${pagePath}.md`
-    : `${normalizedPublicPagePath}.md`;
-}
-
 function buildPublicPagePath(pagePath: string, basePath: string): string {
   if (!basePath) {
     return pagePath;
@@ -954,124 +897,6 @@ function resolveContainedPath(
   );
 }
 
-function buildLlmsTxtDiscoveryLink(href: string): string {
-  return `<link rel="alternate" type="text/plain" href="${escapeAttribute(
-    href
-  )}" title="LLM-readable site summary" />`;
-}
-
-/** Last path segment of an href, lowercased, ignoring query/hash/trailing slash. */
-function hrefBasename(href: string): string {
-  const clean = href.split('#')[0].split('?')[0].replace(/\/+$/, '');
-  return (clean.split('/').pop() ?? clean).toLowerCase();
-}
-
-/**
- * Collect the `href`s of every `<link rel="alternate" type="...">` of a given
- * type, tolerant of attribute order. Uses `matchAll` so no `/g` regex state
- * leaks across calls.
- */
-function alternateHrefsOfType(html: string, typeRe: RegExp): string[] {
-  const hrefs: string[] = [];
-  for (const match of html.matchAll(/<link\b[^>]*>/gi)) {
-    const tag = match[0];
-    if (/\brel=(['"])alternate\1/i.test(tag) && typeRe.test(tag)) {
-      const href = tag.match(/\bhref=(['"])([\s\S]*?)\1/i);
-      if (href) hrefs.push(href[2].trim());
-    }
-  }
-  return hrefs;
-}
-
-function hasLlmsTxtDiscoveryLink(html: string, expectedHref: string): boolean {
-  // Only suppress injection when an existing text/plain alternate points at the
-  // same file (by basename), so an unrelated link like humans.txt does not block
-  // it and a basePath-prefixed href still matches.
-  const target = hrefBasename(expectedHref);
-  return alternateHrefsOfType(html, /\btype=(['"])text\/plain\1/i).some(
-    (href) => hrefBasename(href) === target
-  );
-}
-
-function buildMarkdownAlternateLink(href: string): string {
-  return `<link rel="alternate" type="text/markdown" href="${escapeAttribute(
-    href
-  )}" title="Markdown version of this page" />`;
-}
-
-function hasMarkdownAlternateLink(html: string, expectedHref: string): boolean {
-  // Only suppress injection when an existing text/markdown alternate points at the
-  // same mirror (by basename), tolerant of attribute order and basePath prefixes.
-  const target = hrefBasename(expectedHref);
-  return alternateHrefsOfType(html, /\btype=(['"])text\/markdown\1/i).some(
-    (href) => hrefBasename(href) === target
-  );
-}
-
-function validateMarkdownAlternateLinkForHref(
-  html: string,
-  expectedHref: string,
-  pagePath: string
-): ValidationResult[] {
-  const match = html.match(
-    /<link\b[^>]*rel=(['"])alternate\1[^>]*type=(['"])text\/markdown\2[^>]*href=(['"])([\s\S]*?)\3/i
-  );
-
-  if (!match) {
-    return [
-      {
-        severity: 'warning',
-        message: 'Page is missing a markdown alternate link in the head',
-        path: pagePath,
-      },
-    ];
-  }
-
-  const actualHref = match[4]?.trim() ?? '';
-  if (actualHref !== expectedHref) {
-    return [
-      {
-        severity: 'warning',
-        message: `Page markdown alternate link points to ${actualHref} instead of ${expectedHref}`,
-        path: pagePath,
-      },
-    ];
-  }
-
-  return [];
-}
-
-function withBasePathContentSignalConfig(
-  config: AgentMarkupConfig['contentSignalHeaders'],
-  basePathValue: string | undefined
-): AgentMarkupConfig['contentSignalHeaders'] {
-  if (!config) {
-    return config;
-  }
-
-  const basePath = normalizeBasePath(basePathValue);
-  if (!basePath) {
-    return config;
-  }
-
-  return {
-    ...config,
-    path: withBasePathPattern(config.path ?? '/*', basePath),
-  };
-}
-
-function withBasePathPattern(path: string, basePath: string): string {
-  if (!basePath || path === basePath || path.startsWith(`${basePath}/`)) {
-    return path;
-  }
-
-  if (path === '/' || path === '/*') {
-    return `${basePath}${path === '/*' ? '/*' : ''}`;
-  }
-
-  return `${basePath}${path.startsWith('/') ? path : `/${path}`}`;
-}
-
 function commonDirectory(filePaths: string[]): string | null {
   if (filePaths.length === 0) {
     return null;
@@ -1094,12 +919,4 @@ function commonDirectory(filePaths: string[]): string | null {
   }
 
   return dirname(filePaths[0]);
-}
-
-function escapeAttribute(value: string): string {
-  return value
-    .replace(/&/g, '&amp;')
-    .replace(/"/g, '&quot;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;');
 }

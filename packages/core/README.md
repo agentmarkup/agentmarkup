@@ -12,7 +12,7 @@ pnpm add -D @agentmarkup/core
 
 `@agentmarkup/core` is for adapter authors and for sites that already own a custom prerender or post-build pipeline.
 
-The package family also includes dedicated adapters for Vite, Astro, and Next.js when those frameworks own enough of the final build output.
+The package family also includes dedicated adapters for Vite, Astro, Next.js, and Nuxt when those frameworks own enough of the final build output.
 
 The helpers are coexistence-friendly: `patchRobotsTxt()` leaves matching manual crawler rules untouched, and adapters built on core can preserve curated `llms.txt` files or existing JSON-LD by default.
 
@@ -114,6 +114,21 @@ const schemaIssues = validateExistingJsonLd(builtHtml, '/pricing/');
 ```
 
 When `agentCard` is enabled, provide a `version`, at least one `supportedInterfaces` entry, and a non-empty description through either the top-level `description` or `agentCard.description`. Use `validateAgentCardConfig()` if you want to preflight that config before generation.
+
+## Process a static directory
+
+Astro, Nuxt and the CLI share the Node-only processor. Import it from `@agentmarkup/core/node` in a build script.
+
+```ts
+import { processStaticOutput } from '@agentmarkup/core/node';
+
+const result = await processStaticOutput(
+  { site: 'https://example.com/docs/', name: 'Docs', markdownPages: { enabled: true } },
+  { outDir: 'dist', mode: 'generate' }
+);
+```
+
+Use `dry-run` to preview generation without writing. Both generation modes can read an optional `publicDir` for curated assets missing from `outDir`. The `check` mode inspects only the files in `outDir` and never writes. All three return `validationResults`, `errorCount` and `warningCount`.
 
 ## What It Includes
 

@@ -13,12 +13,12 @@ export function validateHtmlContent(
   html: string,
   pagePath?: string
 ): ValidationResult[] {
-  const body = extractBody(html);
+  const [body] = scanBlocks(html, BODY_BLOCK, 1);
   if (!body) {
     return [];
   }
 
-  const cleanedBody = replaceBlocks(body, IGNORED_BLOCKS, '').trim();
+  const cleanedBody = replaceBlocks(body.content, IGNORED_BLOCKS, '').trim();
   const text = replaceTags(cleanedBody, ' ')
     .replace(/\s+/g, ' ')
     .trim();
@@ -35,11 +35,6 @@ export function validateHtmlContent(
   }
 
   return [];
-}
-
-function extractBody(html: string): string {
-  const [match] = scanBlocks(html, BODY_BLOCK, 1);
-  return match ? match.content : '';
 }
 
 function looksLikeClientShell(body: string): boolean {

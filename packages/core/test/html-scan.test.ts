@@ -59,6 +59,7 @@ const PIECES = [
   '</H1 >', '<h2 class=x>', '</h2>', '<h7>', '</h7>', '<head>', '</head>', '<body>', '</body>', '<!--', '-->',
   '<!-- x -->', '>', '<', 'a', ' ', '\n', ' ', 'İ', 'type="application/ld+json"',
   "type='application/ld+json'", '<script type="application/ld+json">', '{"@type":"Thing"}',
+  '<script data-type="application/ld+json">', '<script type=application/ld+json>', '<script TYPE = "application/ld+json">',
 ];
 
 function seeded(seed: number): () => number {
@@ -125,7 +126,7 @@ describe('html-scan matches the regexes it replaced', () => {
   it('JSON-LD script contents equal the documented regex', () => {
     for (const html of CASES) {
       const expected: string[] = [];
-      const pattern = /<script\b[^>]*type=(['"])application\/ld\+json\1[^>]*>([\s\S]*?)<\/script\s*>/gi;
+      const pattern = /<script\b[^>]*\stype\s*=\s*(?:(['"])application\/ld\+json\1|application\/ld\+json(?=[\s>]))[^>]*>([\s\S]*?)<\/script\s*>/gi;
       let match: RegExpExecArray | null;
       while ((match = pattern.exec(html)) !== null) {
         const content = match[2].trim();

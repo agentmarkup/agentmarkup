@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { build } from 'vite';
 import type { Plugin } from 'vite';
-import type { AgentMarkupConfig } from '../src/types.js';
+import type { AgentMarkupConfig } from '@agentmarkup/core';
 import { agentmarkup } from '../src/plugin.js';
 
 const createdRoots: string[] = [];
@@ -78,6 +78,45 @@ afterEach(async () => {
 });
 
 describe('agentmarkup integration', () => {
+  it('checks coverage and inlines content from the final mirrors after writeBundle', async () => {
+    const root = await createFixture({
+      'index.html': '<html><head><title>Home</title></head><body><main>Home</main></body></html>',
+    });
+    const consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    await buildFixture(
+      root,
+      {
+        site: 'https://example.com/docs/',
+        name: 'Docs',
+        markdownPages: { enabled: true },
+        llmsFullTxt: { enabled: true },
+        llmsTxt: { sections: [{ title: 'Pages', entries: [
+          { title: 'Home', url: '/' },
+          { title: 'Late', url: '/late/#first' },
+          { title: 'Missing', url: '/missing/' },
+        ] }] },
+      },
+      ['index.html'],
+      [{
+        name: 'final-mirrors',
+        async writeBundle() {
+          await writeFixtureFile(root, 'dist/late.md', '# Late\n\nFinal prerendered guide content.\n');
+          await writeFixtureFile(root, 'dist/index.md', '# Home\n\nFinal homepage content.\n');
+        },
+      }]
+    );
+
+    const report = consoleSpy.mock.calls.flat().join('\n');
+    expect(report).toContain('mirror https://example.com/docs/missing.md but no markdown file');
+    expect(report).not.toContain('mirror https://example.com/docs/late.md');
+    expect(report).toContain('2 inlined entries');
+    const full = await readDistFile(root, 'llms-full.txt');
+    expect(full).toContain('Final prerendered guide content.');
+    expect(full).toContain('Final homepage content.');
+    expect(await readDistFile(root, 'index.html')).toContain('href="/docs/index.md"');
+    expect(await readDistFile(root, '_headers')).toContain('/docs/index.md\n');
+  });
+
   it('emits llms.txt, injects JSON-LD, and patches robots.txt in a real Vite build', async () => {
     const root = await createFixture({
       'src/main.js': 'console.log("agentmarkup fixture");\n',

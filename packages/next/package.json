@@ -52,7 +52,7 @@
     "build": "tsup",
     "predev": "pnpm -C ../core build",
     "dev": "tsup --watch",
-    "pretest": "pnpm -C ../core build",
+    "pretest": "pnpm build",
     "test": "vitest run",
     "test:watch": "vitest",
     "lint": "eslint src/ test/",

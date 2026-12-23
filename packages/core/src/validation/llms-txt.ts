@@ -16,14 +16,6 @@ export function validateLlmsTxt(content: string): ValidationResult[] {
     });
   }
 
-  const hasSections = lines.some((line) => line.startsWith('## '));
-  if (!hasSections) {
-    results.push({
-      severity: 'warning',
-      message: 'llms.txt has no sections (## headings)',
-    });
-  }
-
   let markdownLinkCount = 0;
   let bareUrlListLineCount = 0;
   // Everything before the first `## ` heading is the free-form details block,
@@ -32,8 +24,22 @@ export function validateLlmsTxt(content: string): ValidationResult[] {
   // would flag prose (for example `llmsTxt.whenToUse` guidance) that is not a
   // link list at all.
   let inLinkSection = false;
+  let fence = '';
 
-  for (const line of lines) {
+  for (const rawLine of lines) {
+    // Expanded manifests can embed code examples that look like link lists.
+    // A closing fence must use the same marker and be at least as long.
+    const marker = rawLine.match(/^ {0,3}(`{3,}|~{3,})/)?.[1];
+    if (fence) {
+      if (marker?.startsWith(fence) && rawLine.trim() === marker) fence = '';
+      continue;
+    }
+    if (marker) {
+      fence = marker;
+      continue;
+    }
+    // Keep a nonempty label for links such as [`package`](url).
+    const line = rawLine.replace(/`[^`]+`/g, 'code');
     if (line.startsWith('## ')) {
       inLinkSection = true;
     }
@@ -74,6 +80,13 @@ export function validateLlmsTxt(content: string): ValidationResult[] {
     if (isListItem && hasBareUrl) {
       bareUrlListLineCount++;
     }
+  }
+
+  if (!inLinkSection) {
+    results.push({
+      severity: 'warning',
+      message: 'llms.txt has no sections (## headings)',
+    });
   }
 
   if (bareUrlListLineCount > 0) {

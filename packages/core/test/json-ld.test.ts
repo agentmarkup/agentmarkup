@@ -3,6 +3,7 @@ import { serializeJsonLd, generateJsonLdTags } from '../src/generators/json-ld.j
 import {
   filterJsonLdByExistingTypes,
   findExistingJsonLdTypes,
+  hasExistingJsonLdScripts,
 } from '../src/html.js';
 
 describe('serializeJsonLd', () => {
@@ -46,6 +47,16 @@ describe('generateJsonLdTags', () => {
 });
 
 describe('existing JSON-LD helpers', () => {
+  it('recognizes spaced or minified type attributes without treating data-type as type', () => {
+    const labelled = '<script data-type="application/ld+json">{"@type":"Thing"}</script>';
+    expect(hasExistingJsonLdScripts(labelled)).toBe(false);
+    const spaced = '<script type = "application/ld+json">{"@type":"WebSite"}</script>';
+    const minified = '<script type=application/ld+json>{"@type":"Organization"}</script>';
+    expect(hasExistingJsonLdScripts(spaced)).toBe(true);
+    expect(hasExistingJsonLdScripts(minified)).toBe(true);
+    expect(findExistingJsonLdTypes(labelled + spaced + minified)).toEqual(new Set(['website', 'organization']));
+  });
+
   it('detects schema types from existing script tags and @graph payloads', () => {
     const html = [
       '<html><head>',
