@@ -107,9 +107,9 @@ If you own the final prerender step, use the [Node processor](./packages/core/RE
 
 `@agentmarkup/vite` is best when Vite owns the final HTML files. Meta-frameworks that render or prerender final HTML after Vite's build phases may still benefit from `llms.txt` and `robots.txt`, but they usually need either `@agentmarkup/core` in the final output step or a dedicated adapter to guarantee JSON-LD reaches the deployed HTML.
 
-`@agentmarkup/next` is best when Next owns the final build output. Static export gets the full post-build file flow, prerendered and server deployments still get generated assets plus header integration, but fully dynamic SSR routes are still a per-route integration point: if Next does not emit build-time HTML for that route, use the re-exported `@agentmarkup/core` helpers directly inside app code.
+`@agentmarkup/next` processes exported or prerendered HTML. Static exports get a `_headers` file. On a Next.js server, the adapter merges its rules with your own `headers()` and applies `basePath` once. For fully dynamic routes, use the re-exported `@agentmarkup/core` helpers in app code.
 
-`@agentmarkup/nuxt` is best when Nuxt prerenders your pages (`nuxt generate` or `prerender: true`). It hooks Nitro after prerendering and processes the emitted `.output/public` HTML. Fully dynamic SSR routes that never emit build-time HTML are not patched automatically; use the re-exported `@agentmarkup/core` helpers in app code for those.
+`@agentmarkup/nuxt` processes `.output/public` after Nitro prerenders pages and copies public assets. This preserves hand-written files from `public/` during `nuxt generate` and production builds with prerendered routes. Fully dynamic routes need the re-exported `@agentmarkup/core` helpers in app code.
 
 `@agentmarkup/cli` runs the pipeline over an existing directory with `agentmarkup generate ./dist`. Run `agentmarkup check ./dist` after the build to validate the files without changing them. Add `--strict` to fail on warnings such as a missing configured JSON-LD type, a missing mirror or a mismatched crawler policy.
 

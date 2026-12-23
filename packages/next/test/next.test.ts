@@ -753,7 +753,7 @@ describe('@agentmarkup/next', () => {
     expect(pricingHtml).toContain('href="/llms.txt"');
   });
 
-  it('builds server header rules that are useful without static export', () => {
+  it('tells Next that generated server header sources already include basePath', () => {
     const headers = getAgentmarkupHeaders(
       {
         site: 'https://example.com/docs',
@@ -775,15 +775,35 @@ describe('@agentmarkup/next', () => {
       expect.arrayContaining([
         expect.objectContaining({
           source: '/docs/:path*',
+          basePath: false,
         }),
         expect.objectContaining({
           source: '/docs/:agentmarkupPath*.md',
+          basePath: false,
         }),
         expect.objectContaining({
           source: '/docs/index.md',
+          basePath: false,
         }),
       ])
     );
+  });
+
+  it('leaves automatic prefixing enabled for the application’s own header rules', async () => {
+    const original = { source: '/guide', headers: [{ key: 'X-Guide', value: 'yes' }] };
+    const wrapped = withAgentmarkup(
+      {
+        site: 'https://example.com/docs/',
+        name: 'Example',
+        contentSignalHeaders: { enabled: true, path: '/docs/guides/*' },
+      },
+      { basePath: '/docs', headers: async () => [original] }
+    );
+    const routes = typeof wrapped.headers === 'function' ? await wrapped.headers() : [];
+    expect(routes).toEqual([
+      { source: '/guide', headers: original.headers },
+      expect.objectContaining({ source: '/docs/guides/:path*', basePath: false }),
+    ]);
   });
 
   it('warns when the adapter cannot decode its serialized config', async () => {

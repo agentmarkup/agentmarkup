@@ -73,10 +73,10 @@ function NuxtGuide() {
           <h2>Where the Nuxt adapter runs</h2>
           <p>
             <a href="https://www.npmjs.com/package/@agentmarkup/nuxt" target="_blank" rel="noopener noreferrer">@agentmarkup/nuxt</a>{' '}
-            is a Nuxt module that runs after Nitro finishes prerendering. It hooks Nitro&apos;s{' '}
-            <code>prerender:done</code> event and processes the emitted{' '}
-            <code>.output/public</code> directory: the same final-output-first model the other
-            agentmarkup adapters use.
+            waits for Nitro to finish prerendering and copy your public assets. The module uses
+            Nuxt&apos;s <code>nitro:build:public-assets</code> hook to process{' '}
+            <code>.output/public</code>. This preserves hand-written Markdown, crawler rules and
+            custom headers from <code>public/</code>.
           </p>
           <p>
             That means it is strongest on the <code>nuxt generate</code> path and on any route you

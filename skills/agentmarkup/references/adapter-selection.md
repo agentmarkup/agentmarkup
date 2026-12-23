@@ -45,7 +45,7 @@ Typical fit:
 - routes configured with `prerender: true`
 - any build where `.output/public` is the deploy artifact
 
-The module runs on Nitro's `prerender:done` hook. Fully dynamic SSR routes never emit build-time HTML and are not patched; use the re-exported `@agentmarkup/core` helpers in app code for those.
+The module waits for prerendering and the `nitro:build:public-assets` hook so it can preserve hand-written files from `public/`. Use the re-exported `@agentmarkup/core` helpers for fully dynamic SSR routes that never emit build-time HTML.
 
 Config lives under an `agentmarkup` key in `nuxt.config.ts`, alongside `modules: ['@agentmarkup/nuxt']`. It is not a function call.
 

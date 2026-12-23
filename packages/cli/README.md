@@ -54,6 +54,8 @@ export default {
 
 For a site mounted at `https://example.com/docs/`, set `site` to that URL and point the CLI at the directory containing the site's `index.html`. With mirrors enabled, `index.md` sits alongside it and the homepage advertises `/docs/index.md`. The check accepts the configured Content-Signal path or its mounted equivalent, such as `/docs/*` for a Next.js export.
 
+For framework exports, run `agentmarkup check out --strict` (Next.js) or `agentmarkup check .output/public --strict` (Nuxt) with the same config used in the build. Both `generate` and `check` recognize root Next.js error files (`404.html`, `500.html`, `_not-found.html`) and Nuxt client fallbacks (`200.html`, `404.html`) by their framework markup. They still validate existing JSON-LD there, but skip content, schema coverage and mirror requirements. Nested paths, ordinary HTML and paths listed in `pages` keep the full checks.
+
 ### Options
 
 - `--config <path>` — path to an agentmarkup config (`.mjs` / `.js` / `.cjs`). Defaults to `agentmarkup.config.*` in the working directory.

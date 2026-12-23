@@ -128,6 +128,8 @@ Enable `agentCard` when you already run a real A2A-compatible agent service and 
 
 For a site served under `/docs`, set Next's `basePath` to `/docs` and the agentmarkup `site` to `https://example.com/docs/`. Use output-relative page paths such as `/guide`. Static export advertises `/docs/llms.txt` and, with mirrors enabled, `/docs/guide.md`. The default Content-Signal rule for this export applies to `/docs/*`.
 
+On a Next server, the generated header rules already include the mount. The adapter sets `basePath: false` on those rules so Next applies the prefix only once. Your own `headers()` entries keep their original behavior. For example, `/docs/guide.md` returns a canonical `Link` to `https://example.com/docs/guide`.
+
 The package entry re-exports core helpers such as `generateJsonLdTags` and the Next adapter types, including `NextAdapterLike`. For client-side code import browser-safe helpers directly from `@agentmarkup/core`.
 
 - Static export gets the full file-emission flow: HTML patching, markdown mirrors, `llms.txt`, `llms-full.txt`, `robots.txt`, and `_headers`.

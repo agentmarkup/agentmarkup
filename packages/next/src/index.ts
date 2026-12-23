@@ -118,7 +118,8 @@ export function getAgentmarkupHeaders(
     });
   }
 
-  return routes;
+  // These sources already include the mount. Otherwise Next adds it a second time.
+  return basePath ? routes.map((route) => ({ ...route, basePath: false })) : routes;
 }
 
 function toNextSourcePattern(path: string): string {

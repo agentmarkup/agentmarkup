@@ -28,7 +28,7 @@ export default defineNuxtConfig({
 });
 ```
 
-The module runs after Nitro finishes prerendering (the `nuxt generate` / `prerender: true` path), injecting discovery + JSON-LD into the emitted HTML and writing the machine-readable assets into the prerender output directory (`.output/public`).
+The module handles `nuxt generate` and `nuxt build` with prerendered routes. It waits for Nitro to finish prerendering and copy public assets before processing `.output/public`. That way your own `public/llms.txt`, Markdown mirrors, crawler rules and custom `_headers` entries are available to the build. The source files stay untouched.
 
 ## What it does
 
@@ -45,7 +45,9 @@ The build preserves curated `llms.txt` files, Markdown mirrors, crawler rules an
 
 ## Scope
 
-For a site deployed under `/docs/`, set the module's `site` to `https://example.com/docs/`. Keep page paths and exclusions relative to the prerender output. With mirrors enabled, `guide/index.html` produces `guide.md` and advertises `/docs/guide.md`.
+For a site deployed under `/docs/`, set Nuxt's `app.baseURL` to `/docs/` and the module's `site` to `https://example.com/docs/`. Keep page paths and exclusions relative to the prerender output. With mirrors enabled, `guide/index.html` produces `guide.md` and advertises `/docs/guide.md`. Hosts that support `_headers` can apply the emitted rules. On a Node server, configure response headers separately.
+
+The module leaves Nuxt's generated client-side fallback files `200.html` and `404.html` untouched. Existing JSON-LD in those files still gets validated. To treat one as a content page, include its path in `pages`.
 
 To check the finished directory in CI, install `@agentmarkup/cli` and run `agentmarkup check .output/public --config ./agentmarkup.config.mjs --strict`. Export the same agentmarkup options from that file that you pass to the Nuxt module.
 

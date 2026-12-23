@@ -25,6 +25,7 @@ import {
   injectHeadContent,
   injectJsonLdTags,
   markdownFileNameFromHtmlFile,
+  matchesPage,
   normalizePagePath,
   patchHeadersFile,
   patchMarkdownCanonicalHeaders,
@@ -183,8 +184,14 @@ async function runGenerate(
     Boolean(publicDir && existsSync(join(publicDir, 'llms.txt')));
 
   for (const htmlFile of htmlFiles) {
-    const pagePath = pagePathFromOutputFile(outDir, htmlFile);
+    const relativeHtmlPath = relative(outDir, htmlFile).replace(/\\/g, '/');
+    const pagePath = normalizePagePath(`/${relativeHtmlPath}`);
     const html = await readFile(htmlFile, 'utf8');
+    if (!config.validation?.disabled) {
+      validationResults.push(...validateExistingJsonLd(html, pagePath));
+    }
+    if (isFrameworkFallback(relativeHtmlPath, html, config)) continue;
+
     let nextHtml = html;
     const schemas = collectSchemasForPage(config, pagePath);
     const mirrorPage =
@@ -192,7 +199,6 @@ async function runGenerate(
 
     if (!config.validation?.disabled) {
       validationResults.push(...validateHtmlContent(nextHtml, pagePath));
-      validationResults.push(...validateExistingJsonLd(nextHtml, pagePath));
     }
 
     if (advertiseLlmsTxt && !hasLlmsTxtDiscoveryLink(nextHtml, basePath)) {
@@ -245,7 +251,6 @@ async function runGenerate(
     if (!mirrorPage) continue;
 
     // Use this page's final HTML while it is in memory, including in dry-run mode.
-    const relativeHtmlPath = relative(outDir, htmlFile).replace(/\\/g, '/');
     const markdownFileName = markdownFileNameFromHtmlFile(relativeHtmlPath);
     const outputMarkdownPath = join(outDir, markdownFileName);
     const page = { html: nextHtml, pagePath, siteUrl: config.site };
@@ -492,11 +497,13 @@ async function runCheck(
   let markdownPages = 0;
 
   for (const htmlFile of htmlFiles) {
-    const pagePath = pagePathFromOutputFile(outDir, htmlFile);
+    const relativeHtmlPath = relative(outDir, htmlFile).replace(/\\/g, '/');
+    const pagePath = normalizePagePath(`/${relativeHtmlPath}`);
     const html = await readFile(htmlFile, 'utf8');
 
-    validationResults.push(...validateHtmlContent(html, pagePath));
     validationResults.push(...validateExistingJsonLd(html, pagePath));
+    if (isFrameworkFallback(relativeHtmlPath, html, config)) continue;
+    validationResults.push(...validateHtmlContent(html, pagePath));
 
     // Apply the same type matching as generation, including @graph and arrays.
     const schemas = collectSchemasForPage(config, pagePath);
@@ -518,7 +525,6 @@ async function runCheck(
     ) {
       validationResults.push(...validateMarkdownAlternateLink(html, pagePath, basePath));
 
-      const relativeHtmlPath = relative(outDir, htmlFile).replace(/\\/g, '/');
       const markdownFileName = markdownFileNameFromHtmlFile(relativeHtmlPath);
       const existingMarkdown = await readTextFileIfExists(
         join(outDir, markdownFileName)
@@ -663,10 +669,16 @@ async function findHtmlFiles(rootDir: string): Promise<string[]> {
   return htmlFiles.sort();
 }
 
-function pagePathFromOutputFile(outDir: string, filePath: string): string {
-  const relativePath = relative(outDir, filePath).replace(/\\/g, '/');
-  const candidatePath = relativePath === 'index.html' ? '/' : `/${relativePath}`;
-  return normalizePagePath(candidatePath);
+/** Only root fallback files with framework markup are exempt from page coverage. */
+function isFrameworkFallback(file: string, html: string, config: AgentMarkupConfig): boolean {
+  const next =
+    (file === '404.html' || file === '500.html' || file === '_not-found.html') &&
+    /\ssrc=["'][^"'<>]*\/_next\/static\//.test(html);
+  const nuxt =
+    (file === '200.html' || file === '404.html') &&
+    /\sid=["']__NUXT_DATA__["']/.test(html) &&
+    /\sdata-ssr=["']false["']/.test(html);
+  return (next || nuxt) && !config.pages?.some((page) => matchesPage(`/${file}`, page.path));
 }
 
 function buildCanonicalUrl(siteUrl: string, pagePath: string): string {

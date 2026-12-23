@@ -70,6 +70,56 @@ afterEach(async () => {
 });
 
 describe('@agentmarkup/cli generate', () => {
+  const nextShell = '<html><body><script src="/docs/_next/static/chunks/app.js"></script></body></html>';
+  const nuxtShell = '<html><body><div id="__nuxt"></div><script data-ssr="false" id="__NUXT_DATA__">[]</script></body></html>';
+
+  it.each([
+    ['404', nextShell],
+    ['_not-found', nextShell],
+    ['500', nextShell],
+    ['200', nuxtShell],
+    ['404', nuxtShell],
+  ])('leaves the framework fallback %s.html alone and checks the real pages', async (name, html) => {
+    const fixture = await createFixture({
+      'agentmarkup.config.mjs': BASE_CONFIG,
+      'dist/index.html': page('How to publish a detailed field guide'),
+      [`dist/${name}.html`]: html,
+    });
+    const cwd = fixture.root;
+    expect(await run(['generate'], { cwd })).toBe(0);
+    expect(await readFile(join(fixture.outDir, `${name}.html`), 'utf8')).toBe(html);
+    expect(existsSync(join(fixture.outDir, `${name}.md`))).toBe(false);
+    expect(await run(['check', '--strict'], { cwd })).toBe(0);
+
+    await writeFixtureFile(fixture.outDir, `docs/${name}.html`, html);
+    expect(await run(['check', '--strict'], { cwd })).toBe(1);
+  });
+
+  it('still reports invalid JSON-LD on a framework fallback', async () => {
+    const fixture = await createFixture({
+      'agentmarkup.config.mjs': BASE_CONFIG,
+      'dist/404.html': nextShell.replace('</body>', '<script type="application/ld+json">{</script></body>'),
+    });
+    expect(await run(['check'], { cwd: fixture.root })).toBe(1);
+    expect(process.stdout.write).toHaveBeenCalledWith(expect.stringContaining('not valid JSON'));
+  });
+
+  it('keeps processing ordinary, server-rendered and explicitly configured status pages', async () => {
+    const fixture = await createFixture({
+      'agentmarkup.config.mjs': BASE_CONFIG.replace('globalSchemas:', "pages: [{ path: '/404', schemas: [] }], globalSchemas:"),
+      'dist/404.html': nextShell,
+      'dist/200.html': nuxtShell.replace('data-ssr="false"', 'data-ssr="true"'),
+      'dist/500.html': page('Missing asset under /_next/static/'),
+      'dist/index.html': nuxtShell,
+    });
+    expect(await run(['generate'], { cwd: fixture.root })).toBe(0);
+    for (const name of ['404', '200', '500', 'index']) {
+      expect(existsSync(join(fixture.outDir, `${name}.md`))).toBe(true);
+    }
+    expect(await run(['check', '--strict'], { cwd: fixture.root })).toBe(1);
+    expect(process.stdout.write).toHaveBeenCalledWith(expect.stringContaining('little indexable HTML'));
+  });
+
   it('keeps links, headers and inlined content aligned under a site base path on repeated runs', async () => {
     const body = 'This is a substantial example of a guide to installing and configuring the published package.';
     const fixture = await createFixture({

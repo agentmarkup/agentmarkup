@@ -37,10 +37,12 @@ interface MockNitro {
 function makeHarness(publicDir: string | undefined) {
   let nitroInit: ((nitro: MockNitro) => void | Promise<void>) | undefined;
   let prerenderDone: (() => void | Promise<void>) | undefined;
+  let publicAssets: ((nitro: MockNitro) => void | Promise<void>) | undefined;
 
   const nuxt = {
     hook(name: string, fn: (nitro: MockNitro) => void | Promise<void>) {
       if (name === 'nitro:init') nitroInit = fn;
+      if (name === 'nitro:build:public-assets') publicAssets = fn;
     },
   };
 
@@ -55,9 +57,11 @@ function makeHarness(publicDir: string | undefined) {
 
   return {
     nuxt,
-    async runBuild(): Promise<void> {
+    async runBuild({ prerender = true, copyAssets = async () => {} } = {}): Promise<void> {
       await nitroInit?.(nitro);
-      await prerenderDone?.();
+      if (prerender) await prerenderDone?.();
+      await copyAssets();
+      await publicAssets?.(nitro);
     },
     get registeredPrerenderDone() {
       return prerenderDone;
@@ -108,7 +112,7 @@ describe('@agentmarkup/nuxt module', () => {
     expect(typeof meta).toBe('function');
   });
 
-  it('registers nitro:init -> prerender:done and emits the full surface', async () => {
+  it('emits the full surface for prerendered pages', async () => {
     const publicDir = await createPublicDir({
       'index.html': page('Home'),
       'faq/index.html': page('FAQ'),
@@ -131,26 +135,48 @@ describe('@agentmarkup/nuxt module', () => {
     expect(html).toContain('text/markdown');
   });
 
-  it('preserves curated llms.txt and existing robots.txt rules (coexistence)', async () => {
+  it('waits for Nitro to copy curated public assets before processing the output', async () => {
     const curated = '# Curated\n\n## Hand written\n- [Home](https://example.com/)\n';
     const robots = 'User-agent: *\nAllow: /\n\nSitemap: https://example.com/sitemap.xml\n';
-    const publicDir = await createPublicDir({
-      'index.html': page('Home'),
+    const publicDir = await createPublicDir({ 'index.html': page('Home') });
+    const assets = {
       'llms.txt': curated,
       'robots.txt': robots,
-    });
+      'index.md': '# Hand-written home page\n',
+      _headers: '/*\n  X-Custom: yes\n',
+    };
 
     const harness = makeHarness(publicDir);
     registerAgentmarkup(harness.nuxt, CONFIG);
-    await harness.runBuild();
+    await harness.runBuild({
+      async copyAssets() {
+        for (const [file, contents] of Object.entries(assets)) {
+          // Nitro leaves files already written to the output directory in place.
+          if (!existsSync(join(publicDir, file))) await writeFixtureFile(publicDir, file, contents);
+        }
+      },
+    });
 
     expect(await readFile(join(publicDir, 'llms.txt'), 'utf8')).toBe(curated);
+    expect(await readFile(join(publicDir, 'index.md'), 'utf8')).toBe(assets['index.md']);
+    const headers = await readFile(join(publicDir, '_headers'), 'utf8');
+    expect(headers).toContain('X-Custom: yes');
+    expect(headers).toContain('/index.md');
     const patchedRobots = await readFile(join(publicDir, 'robots.txt'), 'utf8');
     expect(patchedRobots).toContain('Sitemap: https://example.com/sitemap.xml');
     expect(patchedRobots).toContain('GPTBot');
   });
 
-  it('no-ops gracefully when no prerender output directory is available (pure SSR)', async () => {
+  it('leaves public files alone when the server build skips prerendering', async () => {
+    const publicDir = await createPublicDir({ 'guide.html': page('Guide') });
+    const harness = makeHarness(publicDir);
+    registerAgentmarkup(harness.nuxt, CONFIG);
+    await harness.runBuild({ prerender: false });
+    expect(await readFile(join(publicDir, 'guide.html'), 'utf8')).toBe(page('Guide'));
+    expect(existsSync(join(publicDir, 'llms.txt'))).toBe(false);
+  });
+
+  it('no-ops gracefully when no prerender output directory is available', async () => {
     const harness = makeHarness(undefined);
     registerAgentmarkup(harness.nuxt, CONFIG);
     // Should register and run without throwing even though publicDir is undefined.

@@ -36,6 +36,8 @@ pnpm -C website verify:seo
 - Add or update tests for behavior changes.
 - When changing public exports, test the compiled package as a consumer. The Next test script builds both entries before checking that every core export reaches the public entry.
 - Test repeated generation with existing assets, and check that validation and dry runs leave the output unchanged.
+- For Next.js and Nuxt adapter changes, test packed packages in a separate app. Exercise both static and server builds at the site root and under a base path. Check the served HTML, mirrors, manifests, crawler rules and headers. Include hand-written files in `public/` and a dynamic route in the server build.
+- Run `agentmarkup check out --strict` for Next.js exports or `agentmarkup check .output/public --strict` for Nuxt. Use the same config as the adapter. Verify that removing a content page's mirror fails the check.
 - Prefer build-time, deterministic behavior over runtime heuristics.
 - Keep root workspace checks green before opening a commit or PR.
 - Pull requests run the same clean install, test, typecheck, lint, build, SEO, and dependency-audit gates in GitHub Actions.
