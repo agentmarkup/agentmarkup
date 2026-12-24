@@ -26,7 +26,7 @@ Then, in the repo you want to set up, just say what you want, for example "set u
 
 Inspecting your repo is read-only and happens without prompting. Everything else stops for approval first, as a single plan: the package to install, the files that would change, the commands to run, and the URL of any live audit. Approval covers that plan, not the rest of the session.
 
-If you deploy and want to check the live site, `@agentmarkup/audit` fetches it under AI-crawler user agents and diffs against a normal browser request. Add `--score` (0.3.0 or later) for the deterministic 0-100 agent-readiness score, computed from a [published formula](https://agentmarkup.dev/score/); the plugin reports it as printed. Only point it at a site you own or operate.
+After deployment, `npx @agentmarkup/audit https://example.com/guide/ --score` compares browser and simulated crawler responses to one page and scores the site root using the [published formula](https://agentmarkup.dev/score/). A missing requested page fails the audit even if the site scores 100/100. Only point it at a site you own or operate.
 
 For a static build, `agentmarkup check ./dist` reads the emitted files without changing them. Add `--strict` to make warnings fail CI, including missing configured mirrors and JSON-LD types or mismatched crawler rules.
 

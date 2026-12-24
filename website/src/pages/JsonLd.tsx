@@ -55,8 +55,10 @@ export default defineNuxtConfig({
   agentmarkup: agentmarkupConfig,
 })
 
-// CLI (any other built static site)
-// agentmarkup generate ./dist`
+// CLI (agentmarkup.config.mjs)
+export default agentmarkupConfig
+// pnpm exec agentmarkup generate ./dist
+// pnpm exec agentmarkup check ./dist --strict`
 
 const customExample = `pages: [
   {
@@ -127,7 +129,9 @@ function JsonLd() {
         <section>
           <h2>Using presets</h2>
           <p>
-            Apply schemas globally (every page) or per-page. Global schemas like <code>webSite</code> and <code>organization</code> go in <code>globalSchemas</code>. Page-specific schemas go in <code>pages</code>. The schema config is adapter-agnostic, so the same object works with <code>@agentmarkup/vite</code>, <code>@agentmarkup/astro</code>, and <code>@agentmarkup/next</code>.
+            Use <code>globalSchemas</code> for schemas that belong on every page
+            and <code>pages</code> for route-specific schemas. Vite, Astro,
+            Next.js, Nuxt and the CLI accept the same schema configuration.
           </p>
           <CodeBlock code={presetsExample} />
         </section>
@@ -146,6 +150,13 @@ function JsonLd() {
             You can use any schema.org type by passing an object with an <code>@type</code> field. agentmarkup automatically adds the <code>@context</code> and handles serialization.
           </p>
           <CodeBlock code={customExample} />
+          <p>
+            For a personal site, describe the publisher with a custom{' '}
+            <code>Person</code> object. Give it a stable <code>@id</code> and
+            reference that identifier from <code>WebSite.publisher</code>.
+            Use <code>Organization</code> when an organization actually publishes
+            the site. Include only public contact details you can verify.
+          </p>
         </section>
 
         <section>

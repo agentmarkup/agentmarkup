@@ -9,7 +9,7 @@ Three different things audit, and they are not interchangeable:
 | Tool | What it does | Uses crawler user agents? |
 |---|---|---|
 | `agentmarkup check <outDir>` (`@agentmarkup/cli`) | Reads built files without writing. Errors fail CI. Add `--strict` to fail on warnings too. | No, it is local |
-| `@agentmarkup/audit <url>` | Fetches a live origin as a browser and as several AI crawler user agents, then diffs. With `--score` (0.3.0 or later) it also prints the deterministic 0-100 agent-readiness score | Yes |
+| `npx @agentmarkup/audit <url>` | Compares responses for the requested page. Add `--score` for the separate 0–100 site score. | Yes |
 | The agentmarkup.dev website checker | Fetches a public site, reports what a plain request sees and shows the same agent-readiness score | **No.** It identifies itself honestly |
 
 Rules that hold for all three:
@@ -18,7 +18,9 @@ Rules that hold for all three:
 - A 403 or a block against a spoofed crawler user agent is a **warning to investigate**, never proof that a site "blocks AI". WAF rules, bot management, and IP reputation produce the same response.
 - Report deterministic pass / warn / error findings. Build-time validation has no score, grade, or percentage. The 0-100 agent-readiness score exists only as output of `@agentmarkup/audit --score` or the website checker: quote it when one of them printed it, and never estimate or invent one, which would misrepresent what the tool measured.
 - For a live site, a missing mirror matters most when the paired HTML is thin. If the HTML is substantial, mirrors are optional. A failed or rate-limited fetch leaves the HTML quality unknown.
-- For a local build, check the agreed configuration. CLI 0.8.1 warns about missing configured JSON-LD types and mirrors, including pages outside the manifest, and mismatched crawler or Content-Signal rules. Respect `markdownPages.exclude`. For sites mounted under a path, include the mount in `site` and use output-relative routes.
+- For a local build, check the agreed configuration. The CLI warns about missing configured JSON-LD types and mirrors, including pages outside the manifest, and mismatched crawler or Content-Signal rules. Respect `markdownPages.exclude`. For sites mounted under a path, include the mount in `site` and use output-relative routes.
+- Use one output directory or one live URL per invocation. Exit code 2 means invalid usage. Correct the command before reporting a site problem. Use `--dry-run` only with `generate` and `--strict` only with `check`.
+- The audit checks the requested page. A 404 or 410 there is an error. The separate missing-path probe expects either status. Adding `--score` evaluates the site root and leaves the exit code unchanged.
 
 ## The agent-readiness score
 
@@ -91,7 +93,7 @@ Fix by enabling markdown mirrors where useful, correcting `llmsTxt.sections`, or
 Check:
 
 - valid `application/ld+json` blocks
-- homepage baseline `WebSite` and `Organization` when information is available
+- a `WebSite` with the actual publisher, such as a `Person` for an individual or an `Organization` for a company. Reuse an existing publisher identifier and never invent contact details to earn points.
 - page-level schema matches actual content
 - duplicate schema types are preserved unless replacement was requested
 
@@ -103,7 +105,8 @@ Check:
 
 - explicit AI crawler directives where intended
 - marker-managed AgentMarkup section remains intact and idempotent
-- broad `User-agent: *` rules do not contradict intended AI crawler access
+- check the groups that name each crawler before applying the wildcard fallback
+- compare the deployed policy with the built file. A CDN can add conflicting `Content-Signal` values for the same user agent. Confirm the intended policy before changing it. Separate user agents can have different policies.
 - sitemap declaration is present and sane
 
 Fix with `aiCrawlers` for AI bot rules. Fix sitemap generation outside AgentMarkup if the project lacks a sitemap.

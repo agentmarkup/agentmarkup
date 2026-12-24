@@ -10,6 +10,7 @@ import { withAgentmarkup } from '@agentmarkup/next'
 
 const nextConfig: NextConfig = {
   output: 'export',
+  trailingSlash: true,
 }
 
 export default withAgentmarkup(
@@ -133,8 +134,19 @@ function NextJsGuide() {
           </p>
           <CodeBlock code={outputExample} />
           <p>
-            Server deployments are still useful too. You keep generated root artifacts and header integration,
-            even when the deployment is not a pure static export.
+            The example uses <code>trailingSlash: true</code>, so each page has
+            an <code>index.html</code>. To check the export in CI, install{' '}
+            <code>@agentmarkup/cli</code>, share the build config and run{' '}
+            <code>pnpm exec agentmarkup check out --strict</code>.
+          </p>
+          <p>
+            If the whole site lives under <code>/docs</code>, set Next’s{' '}
+            <code>basePath</code> to <code>/docs</code> and AgentMarkup’s{' '}
+            <code>site</code> to <code>https://example.com/docs/</code>. Use{' '}
+            <code>/getting-started</code> as the entry path. The mirror then
+            appears at <code>/docs/getting-started.md</code>. On a Next.js
+            server, the adapter merges your <code>headers()</code> rules and
+            applies the mount once.
           </p>
         </section>
 

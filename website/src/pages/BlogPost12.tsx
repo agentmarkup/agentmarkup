@@ -23,18 +23,19 @@ export default {
   aiCrawlers: { GPTBot: 'disallow' },
 }`
 
-const usageExample = `# Inject + write llms.txt, markdown mirrors, JSON-LD, robots.txt, _headers
-agentmarkup generate ./dist
+const usageExample = `# Preview the planned writes
+pnpm exec agentmarkup generate ./dist --dry-run
 
-# Validate what is already on disk (CI gate) - exits non-zero on errors
-agentmarkup check ./dist
+# Apply the configuration to the built files
+pnpm exec agentmarkup generate ./dist
 
-# Preview without writing anything
-agentmarkup generate ./dist --dry-run`
+# Read the result without making changes
+pnpm exec agentmarkup check ./dist`
 
 const ciExample = `# .github/workflows/ci.yml (excerpt)
 - run: pnpm build
-- run: pnpm exec agentmarkup check ./dist`
+- run: pnpm exec agentmarkup generate ./dist
+- run: pnpm exec agentmarkup check ./dist --strict`
 
 function CliGuide() {
   return (
@@ -77,20 +78,32 @@ function CliGuide() {
           <h2>Three modes</h2>
           <CodeBlock code={usageExample} />
           <ul>
-            <li><strong><code>generate</code></strong> injects discovery links and JSON-LD into your HTML and writes <code>llms.txt</code>, <code>llms-full.txt</code>, markdown mirrors, <code>robots.txt</code>, and <code>_headers</code>.</li>
+            <li><strong><code>generate</code></strong> adds the configured links, JSON-LD and files to your build. Enable <code>llmsFullTxt</code> to include the full-text manifest.</li>
             <li><strong><code>generate --dry-run</code></strong> reports every planned write without touching any files.</li>
             <li><strong><code>check</code></strong> validates the files exactly as they are on disk and never writes. It exits non-zero on any error, and warns when a configured artifact is missing.</li>
           </ul>
+          <p>
+            Pass one output directory per run. Use <code>--dry-run</code> with{' '}
+            <code>generate</code> and <code>--strict</code> with <code>check</code>.
+            Mixing those flags or passing a second directory exits with code 2
+            before loading the config.
+          </p>
         </section>
 
         <section>
           <h2>A real CI gate</h2>
           <p>
-            <code>check</code> is the piece the build-time adapters cannot offer on their own: a
-            standalone command that fails CI when your deployed output would not be machine-readable.
-            Add it after your build step:
+            For a static site without an adapter, build the HTML, generate the
+            configured files and check the result before deploying.
           </p>
           <CodeBlock code={ciExample} />
+          <p>
+            If an adapter already generated the files, skip <code>generate</code>.
+            Load the same config and run <code>check</code> on the actual output
+            directory. For Next.js static exports use <code>out</code>. For Nuxt
+            use <code>.output/public</code>. The CLI recognizes framework fallback
+            pages by their markup and skips mirror requirements for those pages.
+          </p>
           <p>
             Use <code>--strict</code> to fail on warnings too. For example, if
             the build drops a configured JSON-LD type, omits a mirror for an

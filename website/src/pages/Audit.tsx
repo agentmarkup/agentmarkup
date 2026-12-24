@@ -2,11 +2,11 @@ import CodeBlock from '../CodeBlock'
 import { ResponsiveTable } from '../ui/ResponsiveTable'
 import { PlainLanguageSummary } from '../ui/PlainLanguageSummary'
 
-const usageExample = `# Audit any live URL
-npx @agentmarkup/audit https://example.com
+const usageExample = `# Check a specific page
+npx @agentmarkup/audit https://example.com/guide/
 
-# JSON output for CI or league tables
-npx @agentmarkup/audit https://example.com --json
+# Include the site score in a JSON report
+npx @agentmarkup/audit https://example.com/guide/ --score --json
 
 # Bare domains are normalized to https://
 npx @agentmarkup/audit example.com --timeout 15000`
@@ -18,9 +18,11 @@ const programmaticExample = `import { audit, renderText } from '@agentmarkup/aud
 
 const report = await audit('https://example.com', {
   fetchedAt: new Date().toISOString(),
+  score: true,
 })
 
-console.log(report.summary) // { pass, warn, error, checks, passed, worst }
+console.log(report.summary.worst) // page and site findings
+console.log(report.score?.score) // 0–100, or null if unavailable
 process.stdout.write(renderText(report))`
 
 function Audit() {
@@ -29,27 +31,32 @@ function Audit() {
       <article className="doc-page">
         <h1>Audit your site the way AI crawlers see it</h1>
         <p className="doc-intro">
-          Most SEO tools fetch a page once, as a browser, and grade the HTML.{' '}
-          <code>@agentmarkup/audit</code> fetches the <strong>same URL as
-          GPTBot, ClaudeBot, PerplexityBot, OAI-SearchBot, and
-          Google-Extended</strong>, diffs each response against a normal
-          browser, and reports where AI systems get a different, often worse,
-          view than your human visitors. It is the command-line companion to the{' '}
-          <a href="/checker/">website checker</a>, built for local runs and CI.
+          <code>@agentmarkup/audit</code> requests the same page with a browser
+          user agent and five simulated crawler user agents. Compare the responses
+          to spot missing content, a bot challenge or a hosting rule that changes
+          what a client receives. Run it from your terminal or CI after deployment.
         </p>
 
         <PlainLanguageSummary level="Advanced" audience="People who build and maintain websites" readingTime="About 12 minutes" action={{ href: '/blog/website-checker/', label: 'Start with a plain-language overview' }}>
-          <p>This command checks whether several AI crawlers receive the same useful public page that a normal browser receives. It is most useful when a developer wants a repeatable check during a build or before publishing.</p>
+          <p>Use this command after deployment to check that a page is reachable and readable. Add <code>--score</code> to see the site assessment you get from the <a href="/checker/">website checker</a>.</p>
         </PlainLanguageSummary>
 
         <section>
           <h2>Usage</h2>
+          <p>Pass one public HTTP or HTTPS URL per run. Use a page you own or have permission to test.</p>
           <CodeBlock code={usageExample} />
           <p>
-            It is deterministic (pass / warn / error, no invented scores). The
-            exit code is <code>1</code> when any error-level finding is present
-            (a CI gate), <code>0</code> otherwise, and <code>2</code> on a usage
-            error.
+            The page check keeps the path you supply. If <code>/guide/</code> returns
+            a 404 or 410, the audit fails. A separate request to a deliberately
+            missing path expects a 404 or 410. Returning the homepage with a 200
+            there can hide broken links.
+          </p>
+          <p>
+            <code>--score</code> starts a separate check at the site root. The{' '}
+            <a href="/score/">published formula</a> uses the same checks as
+            the hosted checker. Simulated crawler responses do not affect the
+            score. A site can score 100/100 while the requested page returns a 404.
+            If the result is provisional, check which requests failed and run it again.
           </p>
         </section>
 
@@ -62,7 +69,7 @@ function Audit() {
             <tbody>
               <tr>
                 <th scope="row"><strong>Crawler access</strong></th>
-                <td>Fetches as each AI crawler user-agent and diffs against a browser control. Flags challenges, differential blocks, rate limits, origin errors, and when an accessible crawler gets materially less content than a browser (JS-gated or cloaked pages).</td>
+                <td>Compares responses to GPTBot, ClaudeBot, PerplexityBot, OAI-SearchBot and Google-Extended user-agent strings with the browser response. Reports challenges, rate limits, errors and substantial differences in content.</td>
               </tr>
               <tr>
                 <th scope="row"><strong>JS dependence</strong></th>
@@ -70,11 +77,11 @@ function Audit() {
               </tr>
               <tr>
                 <th scope="row"><strong>robots.txt</strong></th>
-                <td>Checks each crawler’s access to <code>/</code>, including rules in the agentmarkup block. Uses the wildcard group when no named group matches. Also checks for a Content-Signal policy.</td>
+                <td>Checks access to <code>/</code> for each crawler, using the wildcard group when no named group matches. Warns if <code>Content-Signal</code> is missing or the same user agent receives conflicting values, such as <code>ai-train=yes</code> and <code>ai-train=no</code>.</td>
               </tr>
               <tr>
                 <th scope="row"><strong>llms.txt</strong></th>
-                <td>Fetches <code>/llms.txt</code> (guarding against HTML soft-404s), validates it, and checks whether the homepage links it for discovery.</td>
+                <td>Checks that <code>/llms.txt</code> contains a valid manifest and looks for its discovery link in the requested page’s HTML.</td>
               </tr>
               <tr>
                 <th scope="row"><strong>JSON-LD</strong></th>
@@ -99,40 +106,36 @@ function Audit() {
         <section>
           <h2>An honest note on "blocked" crawlers</h2>
           <p>
-            The audit spoofs a crawler's <strong>user-agent</strong> from an
-            ordinary IP. That is exactly what a browser extension or a curious
-            developer can do, and it is <em>not</em> what the real, verified bot
-            does. So a <code>403</code> for a spoofed <code>GPTBot</code>{' '}
-            user-agent is genuinely ambiguous:
+            The command sends a crawler’s <strong>user-agent</strong> from
+            your own network. A <code>403</code> for a simulated{' '}
+            <code>GPTBot</code> request has several possible explanations.
           </p>
           <ul>
-            <li>it can be a <strong>user-agent WAF rule</strong>, which also blocks the real GPTBot (a real problem), <strong>or</strong></li>
-            <li>it can be <strong>IP allowlisting</strong>, where the verified GPTBot, coming from OpenAI's published IP ranges, is let through just fine (no problem at all).</li>
+            <li>A firewall rule may reject every request with that user agent.</li>
+            <li>The site may allow only requests from verified crawler addresses.</li>
           </ul>
           <p>
-            From a spoofed request the tool cannot tell these apart, so it
-            reports them as <strong>warnings with both explanations and the raw
-            evidence</strong>, never as a bare "your site blocks AI" error.
-            Error-level findings are reserved for things provable from the
-            response itself: a <code>robots.txt</code> that literally disallows
-            the crawler, an empty JavaScript shell, or invalid{' '}
-            <code>llms.txt</code> / JSON-LD.
+            The audit reports a warning with the observed response. Check your
+            hosting rules and verified crawler logs before changing access.
+            A specific <code>robots.txt</code> rule that disallows the crawler
+            at the root is a separate finding.
           </p>
         </section>
 
         <section>
           <h2>Use it as a CI gate</h2>
           <p>
-            Because the exit code is non-zero only on provable errors, the audit
-            is safe to run in CI without false failures from the ambiguous
-            cases:
+            Run this step after deployment. The command exits with <code>0</code> for
+            passes and warnings, <code>1</code> for errors, and <code>2</code> for
+            invalid arguments such as multiple URLs. Adding <code>--score</code>{' '}
+            leaves those exit codes unchanged.
           </p>
           <CodeBlock code={ciExample} />
         </section>
 
         <section>
           <h2>Programmatic use</h2>
-          <p>The same audit is available as a library:</p>
+          <p>Pass <code>score: true</code> to include the site score alongside the audit findings.</p>
           <CodeBlock code={programmaticExample} />
           <p>
             The exported analyzers (<code>analyzeCrawlerAccess</code>,{' '}
@@ -146,14 +149,14 @@ function Audit() {
           <h2>How it relates to the rest of agentmarkup</h2>
           <p>
             The build-time adapters and the <a href="https://www.npmjs.com/package/@agentmarkup/cli" target="_blank" rel="noopener noreferrer">CLI</a>{' '}
-            <em>generate</em> machine-readable output;{' '}
+            generate machine-readable output. Before deploying, run{' '}
+            <code>agentmarkup check ./dist --strict</code> to catch missing
+            files or policy changes. After deploying,{' '}
             <a href="https://www.npmjs.com/package/@agentmarkup/audit" target="_blank" rel="noopener noreferrer">@agentmarkup/audit</a>{' '}
-            <em>verifies</em> what a live site actually serves to AI crawlers. It
-            pairs naturally with the{' '}
+            compares live responses. See the{' '}
             <a href="/docs/llms-txt/">llms.txt</a>,{' '}
             <a href="/docs/json-ld/">JSON-LD</a>, and{' '}
-            <a href="/docs/ai-crawlers/">AI crawler</a> guides: use those to fix
-            what the audit finds.
+            <a href="/docs/ai-crawlers/">AI crawler</a> guides for common fixes.
           </p>
         </section>
 
@@ -169,7 +172,7 @@ function Audit() {
           </details>
           <details>
             <summary>How is this different from the website checker?</summary>
-            <p>They run the same idea. The <a href="/checker/">checker</a> is the hosted, browser-based version for a quick lookup; <code>@agentmarkup/audit</code> is the command-line version for local runs, scripting, and CI, with a non-zero exit code on provable errors.</p>
+            <p>The <a href="/checker/">checker</a> starts at the site root and identifies itself on requests. <code>@agentmarkup/audit</code> checks the URL you supply with browser and crawler user agents. Add <code>--score</code> to run the same site scoring checks from the command line.</p>
           </details>
         </section>
       </article>

@@ -7,16 +7,18 @@ Thanks for contributing to `agentmarkup`.
 Use the Node.js version in `.node-version` and the pnpm version pinned in `package.json`.
 
 ```bash
-pnpm install
-pnpm lint
+pnpm install --frozen-lockfile
 pnpm test
 pnpm typecheck
+pnpm lint
 pnpm build
 pnpm -C website verify:seo
 pnpm audit
 ```
 
 CI checks production and development dependencies. When updating build tools, check whether their versions still need the overrides in `pnpm-workspace.yaml`.
+
+The Astro suite builds a real page with an optimized SVG and checks the emitted HTML, Markdown and both manifests. Run it with `pnpm -C packages/astro test`. For a minimal Vite build, run `pnpm -C examples/vite-react build`. Its client-rendered shell intentionally triggers the thin HTML warning.
 
 ## Repo Layout
 
@@ -51,6 +53,16 @@ CI checks production and development dependencies. When updating build tools, ch
 - Public documentation lives in the root and package READMEs, this file and the website guides. Update the relevant examples together when behavior changes.
 - Internal planning and tool-specific workflow notes stay out of git.
 
+## Publishing Packages
+
+Packages have independent patch versions. Check what changed in each published artifact before choosing a version bump.
+
+1. Run the workspace checks above. Inspect the packed files and install the candidate in a clean consumer project. Include the package README, license and built entry points.
+2. Push the verified commit to `main` and check CI. Publish affected packages from their own directories, starting with Core if it changed. Check that the packed adapter and CLI manifests resolve the intended Core release.
+3. Confirm each version and its integrity on npm. Repeat the affected build or CLI checks using the public packages, then tag the verified commit and publish the release notes.
+
+If a change only affects repository tooling or tests and the public package files are identical, no npm release is needed. A website change can ship independently.
+
 ## Website Deployment
 
 - The website deploy is manual only.
@@ -58,3 +70,5 @@ CI checks production and development dependencies. When updating build tools, ch
 - The deploy script runs `pnpm install --frozen-lockfile`, builds the workspace package plus website, and uploads `website/dist` to Cloudflare Pages with the workspace-pinned `wrangler` CLI.
 - `CLOUDFLARE_ACCOUNT_ID` must be set in the shell before running the deploy script.
 - Cloudflare Pages security headers live in `website/public/_headers`; keep them aligned with any inline scripts or third-party origins used by the site.
+- Before uploading, the script checks Wrangler authentication, compares the worker's security headers with `_headers` and verifies that `security.txt` has at least 30 days left.
+- Check the deployed HTML, Markdown mirrors, canonical headers and manifests against the build. For a live page check and the site score, run `npx @agentmarkup/audit https://agentmarkup.dev/ --score`.

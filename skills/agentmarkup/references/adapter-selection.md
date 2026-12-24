@@ -14,6 +14,8 @@ Typical fit:
 
 Do not rely on the Vite adapter for JSON-LD if another system creates or rewrites the final HTML after Vite finishes.
 
+When another plugin emits `_headers`, run it before AgentMarkup. Verify that the final file keeps the earlier rules alongside the generated Markdown canonicals and Content-Signal policy.
+
 ## Astro
 
 Use `@agentmarkup/astro` when Astro owns the built HTML in the final output directory.
@@ -22,6 +24,8 @@ Typical fit:
 
 - Astro static builds
 - Astro sites where the `astro:build:done` output is the deployed artifact
+
+Check the emitted HTML for prerendered routes. For pages rendered only on request, add page-specific markup in the route or layout. Keep curated files in Astro's configured `publicDir`.
 
 ## Next.js
 
@@ -35,6 +39,8 @@ Typical fit:
 
 For fully dynamic SSR routes where Next does not emit build-time HTML, use the re-exported `@agentmarkup/core` helpers directly in the route, page, or layout that owns the response.
 
+For a mount at `/docs`, set Next's `basePath` to `/docs` and AgentMarkup's `site` to `https://example.com/docs/`. Keep page paths relative to the output. Check that the deployed headers match `/docs/guide.md` with the mount applied once.
+
 ## Nuxt
 
 Use `@agentmarkup/nuxt` when Nuxt prerenders the HTML that gets deployed.
@@ -46,6 +52,8 @@ Typical fit:
 - any build where `.output/public` is the deploy artifact
 
 The module waits for prerendering and the `nitro:build:public-assets` hook so it can preserve hand-written files from `public/`. Use the re-exported `@agentmarkup/core` helpers for fully dynamic SSR routes that never emit build-time HTML.
+
+For a mount at `/docs/`, use Nuxt's `app.baseURL` and include the same path in `site`. Confirm that the host serves the generated headers. Node deployments may need equivalent server rules.
 
 Config lives under an `agentmarkup` key in `nuxt.config.ts`, alongside `modules: ['@agentmarkup/nuxt']`. It is not a function call.
 
@@ -59,7 +67,9 @@ Typical fit:
 - any pipeline that ends with a directory of emitted HTML
 - CI gating, via `agentmarkup check`
 
-Run `agentmarkup generate <outDir>` after the site's own build. Output directory resolution is: explicit argument, then `outDir` in the config, then `dist` / `build` / `out` / `_site`. `public/` is never auto-guessed because it is a source directory in many frameworks.
+Run `agentmarkup generate <outDir>` after the site's own build if no adapter generated the files. The CLI uses the explicit directory first, then `outDir` in the config, then `dist`, `build`, `out` or `_site`. It never guesses `public/` because many frameworks use it for source assets.
+
+For a Next.js export, validate with `agentmarkup check out --strict`. For Nuxt, use `agentmarkup check .output/public --strict`. Supply the adapter's options in the CLI config.
 
 Config is a plain object exported from `agentmarkup.config.mjs` (or `.js` / `.cjs`) in the project root, or a path passed with `--config`.
 
@@ -67,7 +77,7 @@ Config is a plain object exported from `agentmarkup.config.mjs` (or `.js` / `.cj
 
 `@agentmarkup/audit` is not an integration point; it is a check against a live URL.
 
-Use it after deploying, when hosting headers or edge rewrites might differ from local output. It fetches the deployed origin as a browser and as several AI crawler user agents, then diffs the results.
+Use it after deploying, when hosting headers or edge rewrites might differ from local output. It compares responses to the requested URL with browser and simulated crawler user agents. Pass one URL per command. The optional `--score` check starts at the site root.
 
 Two things to keep straight:
 
@@ -79,6 +89,8 @@ Only run it against origins the user owns or operates.
 ## Core
 
 Use `@agentmarkup/core` when a custom pipeline owns final output.
+
+Use the browser-safe main entry for generators and validators. Import `processStaticOutput` from `@agentmarkup/core/node` to process a directory in Node.js. The `@agentmarkup/core/score` entry evaluates recorded evidence without fetching URLs.
 
 Typical fit:
 

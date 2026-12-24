@@ -16,8 +16,8 @@ Ask only for preferences that cannot be discovered from the repo. Use these defa
 - `llmsFullTxt`: Leave disabled unless the user wants a richer agent companion file or the site has useful markdown mirrors to inline.
 - `markdownPages`: Enable when raw HTML is thin, noisy, or client-rendered. Treat as optional when HTML is already substantial.
 - `markdownPages.exclude`: List pages that exist but are not agent-fetchable content. A `404` page is the standard entry: mirroring one publishes a URL that answers 200 with "not found" text. Add it whenever the build emits a `404.html`.
-- `contentSignalHeaders`: Ask for policy. If the user wants broad discoverability, use `aiTrain: 'yes'`, `search: 'yes'`, and `aiInput: 'yes'`; otherwise encode their choices exactly.
-- `globalSchemas`: Prefer `webSite` and `organization` for a homepage baseline when enough information exists.
+- `contentSignalHeaders`: Confirm search, AI input and training preferences independently. Search visibility alone does not imply consent to training. Keep existing preferences unless the user approves a change.
+- `globalSchemas`: Use a `WebSite` with the actual publisher. Choose a custom `Person` for an individual or the `organization` preset for a company. Reuse an existing `@id` and include only verified public details.
 - `pages`: Add page-level schemas only for pages whose content supports the schema, such as `article`, `faqPage`, `product`, or `offer`.
 - `validation.warnOnMissingSchema`: Enable when the user wants the build to surface missing structured-data coverage.
 

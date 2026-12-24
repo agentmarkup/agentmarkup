@@ -1,28 +1,24 @@
 # agentmarkup
 
-Build-time `llms.txt`, optional `llms-full.txt`, optional A2A Agent Cards, JSON-LD, markdown mirrors, AI crawler controls, and validation for Vite, Astro, Next.js, and Nuxt websites, plus a framework-agnostic CLI for any static output.
+Generate `llms.txt`, JSON-LD, Markdown mirrors, AI crawler policies and optional A2A Agent Cards at build time. Validate the files in CI and check what your site serves after deployment.
 
 ## What This Repo Contains
 
-- `packages/core` — the framework-agnostic engine used by adapters and manual pipelines
-- `packages/vite` — the publishable `@agentmarkup/vite` adapter
-- `packages/astro` — the publishable `@agentmarkup/astro` adapter
-- `packages/next` — the publishable `@agentmarkup/next` adapter
-- `packages/cli` — the publishable `@agentmarkup/cli`, a framework-agnostic command that runs agentmarkup over any built static output directory (with a CI-friendly `check` command)
-- `packages/nuxt` — the publishable `@agentmarkup/nuxt` module for prerendered / `nuxt generate` output
-- `packages/audit` — the publishable `@agentmarkup/audit`, a runtime CLI that fetches a live URL as each major AI crawler, diffs against a browser, and reports machine-readability findings (CI-friendly)
-- `website` — the dogfooding landing page built against the workspace package boundary
-- `examples/vite-react` — a minimal example app for local verification and onboarding
+| Package and guide | When to use it |
+| --- | --- |
+| [`@agentmarkup/vite`](./packages/vite/README.md) | Vite writes the HTML you deploy. |
+| [`@agentmarkup/astro`](./packages/astro/README.md) | Astro emits static or prerendered pages. |
+| [`@agentmarkup/next`](./packages/next/README.md) | Next.js exports or prerenders pages. |
+| [`@agentmarkup/nuxt`](./packages/nuxt/README.md) | Nuxt prerenders routes or runs `nuxt generate`. |
+| [`@agentmarkup/cli`](./packages/cli/README.md) | You have a directory of built HTML to process or check. |
+| [`@agentmarkup/audit`](./packages/audit/README.md) | You want to compare live responses to browser and crawler user agents. |
+| [`@agentmarkup/core`](./packages/core/README.md) | Your own pipeline generates, validates or scores site data. |
+
+Packages ship independently. The [release notes](https://github.com/agentmarkup/agentmarkup/releases) list the packages affected by each fix.
 
 ## Quick Start
 
-Choose the adapter that owns your final output:
-
-- `@agentmarkup/vite` for Vite
-- `@agentmarkup/astro` for Astro
-- `@agentmarkup/next` for Next.js
-- `@agentmarkup/nuxt` for Nuxt (prerendered / `nuxt generate` output)
-- `@agentmarkup/cli` for any other built static site, or as a CI check
+Install the adapter for the tool that writes your final HTML.
 
 ```bash
 pnpm add -D @agentmarkup/vite
@@ -105,15 +101,35 @@ For a site mounted at `https://example.com/docs/`, use that full URL as `site`. 
 
 If you own the final prerender step, use the [Node processor](./packages/core/README.md#process-a-static-directory) from `@agentmarkup/core/node` to process a directory in one pass. The main `@agentmarkup/core` entry contains the browser-safe generators and validators.
 
-`@agentmarkup/vite` is best when Vite owns the final HTML files. Meta-frameworks that render or prerender final HTML after Vite's build phases may still benefit from `llms.txt` and `robots.txt`, but they usually need either `@agentmarkup/core` in the final output step or a dedicated adapter to guarantee JSON-LD reaches the deployed HTML.
+`@agentmarkup/vite` works when Vite writes the HTML you deploy. If another plugin emits `_headers`, run it first. AgentMarkup adds its managed rules to the same file and preserves the other rules.
+
+`@agentmarkup/astro` processes the HTML emitted at `astro:build:done`. It reads curated files from the build output first and falls back to Astro's configured `publicDir`. For pages rendered only on request, add page-specific markup in the route or layout.
 
 `@agentmarkup/next` processes exported or prerendered HTML. Static exports get a `_headers` file. On a Next.js server, the adapter merges its rules with your own `headers()` and applies `basePath` once. For fully dynamic routes, use the re-exported `@agentmarkup/core` helpers in app code.
 
 `@agentmarkup/nuxt` processes `.output/public` after Nitro prerenders pages and copies public assets. This preserves hand-written files from `public/` during `nuxt generate` and production builds with prerendered routes. Fully dynamic routes need the re-exported `@agentmarkup/core` helpers in app code.
 
-`@agentmarkup/cli` runs the pipeline over an existing directory with `agentmarkup generate ./dist`. Run `agentmarkup check ./dist` after the build to validate the files without changing them. Add `--strict` to fail on warnings such as a missing configured JSON-LD type, a missing mirror or a mismatched crawler policy.
+## Verify the build and the live site
 
-After deployment, run [`npx @agentmarkup/audit https://example.com/guide/ --score`](./packages/audit/README.md) to check a live page and score the site. Run it once per URL. A missing page (HTTP 404 or 410) fails the audit. Conflicting Content-Signal rules for the same user agent produce a warning.
+With `@agentmarkup/cli` installed, use the same configuration as the build. If the framework adapter already generated your files, go straight to `check`.
+
+```bash
+pnpm exec agentmarkup generate ./dist --dry-run
+pnpm exec agentmarkup generate ./dist
+pnpm exec agentmarkup check ./dist --strict
+```
+
+`check` reads one output directory without changing it. Use `out` for a Next.js static export or `.output/public` for Nuxt. The `--strict` flag makes warnings fail CI, including a missing configured mirror, a missing JSON-LD type or a mismatched crawler rule.
+
+After deployment, replace the example URL with a page you operate.
+
+```bash
+npx @agentmarkup/audit https://example.com/guide/ --score
+```
+
+Audit checks the requested page. A 404 or 410 there fails the run. The separate probe of a deliberately missing path expects one of those statuses. Conflicting `Content-Signal` rules for the same user agent produce a warning.
+
+`--score` evaluates the site root using the [published formula](https://agentmarkup.dev/score/). A site can score 100/100 while a specific URL fails. Use the exit code for CI and the score to prioritize improvements. The [hosted checker](https://agentmarkup.dev/checker/) uses the same formula and makes no simulated crawler requests.
 
 ## Current Features
 
@@ -136,19 +152,19 @@ After deployment, run [`npx @agentmarkup/audit https://example.com/guide/ --scor
 
 ## Local Development
 
+Use the Node.js version in [`.node-version`](./.node-version) and the pnpm version pinned in [`package.json`](./package.json).
+
 ```bash
-pnpm install
-pnpm lint
+pnpm install --frozen-lockfile
 pnpm test
 pnpm typecheck
+pnpm lint
 pnpm build
 pnpm -C website verify:seo
+pnpm audit
 ```
 
-Package details live in [packages/vite/README.md](./packages/vite/README.md), [packages/astro/README.md](./packages/astro/README.md), [packages/next/README.md](./packages/next/README.md), [packages/cli/README.md](./packages/cli/README.md), [packages/nuxt/README.md](./packages/nuxt/README.md), [packages/audit/README.md](./packages/audit/README.md), and [packages/core/README.md](./packages/core/README.md).
-Contribution guidelines live in [CONTRIBUTING.md](./CONTRIBUTING.md).
-
-Website deploys are manual via `./deploy/website-deploy.sh`.
+`pnpm audit` checks workspace dependencies, including development tools. See the [contribution and release guide](./CONTRIBUTING.md) for the [Vite example](./examples/vite-react), the [documentation site](./website) and manual deployments.
 
 ## Claude Code plugin
 

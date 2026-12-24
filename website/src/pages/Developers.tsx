@@ -30,9 +30,10 @@ function Developers() {
               to fail on warnings as well as errors.
             </li>
             <li>
-              <code>@agentmarkup/audit</code> fetches a live URL as each major
-              AI crawler and diffs against a browser:{' '}
-              <code>npx @agentmarkup/audit https://example.com</code>.
+              <code>npx @agentmarkup/audit https://example.com/guide/ --score</code>{' '}
+              compares browser and crawler responses for one live page. The{' '}
+              <a href="/score/">score</a> covers the site root. A missing page
+              still fails the audit.
             </li>
             <li>
               <code>@agentmarkup/core</code> exposes browser-safe generators

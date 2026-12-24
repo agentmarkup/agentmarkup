@@ -119,8 +119,19 @@ function NuxtGuide() {
           </p>
           <CodeBlock code={outputExample} />
           <p>
-            Because the module reads the directory Nitro actually wrote, the artifacts reflect your real
-            final HTML rather than an earlier build step.
+            For a deployment under <code>/docs/</code>, set Nuxt’s{' '}
+            <code>app.baseURL</code> to <code>/docs/</code> and the module’s{' '}
+            <code>site</code> to <code>https://example.com/docs/</code>. Keep
+            page paths relative to the output directory. If your host ignores{' '}
+            <code>_headers</code>, configure equivalent rules on the server.
+          </p>
+          <p>
+            To validate the build in CI, install <code>@agentmarkup/cli</code>,
+            share the module configuration and run{' '}
+            <code>pnpm exec agentmarkup check .output/public --strict</code>.
+            The CLI recognizes Nuxt’s generated <code>200.html</code> and{' '}
+            <code>404.html</code> fallback pages and skips mirror requirements
+            for them.
           </p>
         </section>
 

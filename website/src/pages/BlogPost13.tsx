@@ -2,11 +2,11 @@ import CodeBlock from '../CodeBlock'
 import Byline from '../Byline'
 import BlogFooter from '../BlogFooter'
 
-const usageExample = `# Audit any live URL as the major AI crawlers
-npx @agentmarkup/audit https://example.com
+const usageExample = `# Compare responses for a page you operate
+npx @agentmarkup/audit https://example.com/guide/
 
-# JSON for CI or comparisons
-npx @agentmarkup/audit https://example.com --json`
+# Include the site score in a JSON report
+npx @agentmarkup/audit https://example.com/guide/ --score --json`
 
 const reportExample = `✓ OpenAI gptbot can reach the page
 ✓ Anthropic claudebot can reach the page
@@ -24,13 +24,10 @@ function AuditGuide() {
         <Byline date="2026-07-02" readingTime="6 min read" slug="audit-ai-crawler-access" />
         <h1>See your website the way AI crawlers do</h1>
         <p className="doc-intro">
-          Most tools that grade a website fetch it once, as a browser, and score
-          the HTML. But the systems that increasingly decide whether your brand
-          shows up in an answer, ChatGPT, Claude, Perplexity, Google's AI
-          surfaces, do not arrive as your browser. They arrive as GPTBot,
-          ClaudeBot, PerplexityBot, OAI-SearchBot, and Google-Extended, and they
-          can get a very different response.{' '}
-          <code>@agentmarkup/audit</code> shows you that response.
+          When someone sends you a link to a page that looks fine in your browser,
+          how can you tell what a crawler might receive?{' '}
+          <code>@agentmarkup/audit</code> compares responses to the same URL
+          using a browser user agent and five simulated crawler user agents.
         </p>
 
         <section>
@@ -50,15 +47,19 @@ function AuditGuide() {
         <section>
           <h2>What the audit does</h2>
           <p>
-            It fetches your URL once as a normal browser to establish a baseline,
-            then again as each major AI crawler, and diffs the responses. On top
-            of that it checks the machine-readable surface: <code>robots.txt</code>{' '}
-            intent, Content-Signal, <code>llms.txt</code>, JSON-LD, and whether
-            the raw HTML is actually readable without JavaScript.
+            The command compares status codes and page content. It also checks
+            the live <code>robots.txt</code>, Content-Signal, <code>llms.txt</code>,
+            JSON-LD and whether the HTML is readable without JavaScript.
           </p>
           <CodeBlock code={usageExample} />
-          <p>A run reads like this:</p>
+          <p>Here is an excerpt from an example text report.</p>
           <CodeBlock code={reportExample} />
+          <p>
+            The count shows how many audit checks passed. The optional{' '}
+            <a href="/score/">site score</a> starts at the homepage and uses
+            a separate set of checks. A 404 or 410 at the URL you requested
+            fails the audit even if the homepage scores well.
+          </p>
         </section>
 
         <section>
@@ -91,10 +92,10 @@ function AuditGuide() {
             <a href="https://www.npmjs.com/package/@agentmarkup/cli" target="_blank" rel="noopener noreferrer">CLI</a>{' '}
             <em>generate</em> machine-readable output at build time.{' '}
             <a href="https://www.npmjs.com/package/@agentmarkup/audit" target="_blank" rel="noopener noreferrer">@agentmarkup/audit</a>{' '}
-            <em>verifies</em> what a deployed site actually serves to AI crawlers.
-            It is the command-line sibling of the hosted{' '}
-            <a href="/checker/">website checker</a>: the checker is the quick
-            browser lookup, the audit is the scriptable, CI-friendly version.
+            verifies the deployed page. The hosted{' '}
+            <a href="/checker/">website checker</a> uses the same scoring
+            formula and identifies itself on requests. Use the command line
+            for crawler comparisons and CI.
           </p>
           <p>
             Read the <a href="/docs/audit/">audit guide</a> for the full check

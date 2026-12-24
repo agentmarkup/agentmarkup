@@ -7,10 +7,10 @@ const agentmarkupConfig = {
   name: 'My Website',
   description: 'A short description of your website.',
   llmsTxt: {
-    instructions: 'Optional instructions for LLMs visiting this site.',
+    instructions: 'Use https://example.com/llms-full.txt for article text. Cite the original page.',
     whenToUse: [
-      'The visitor asks what our plans cost or which one fits their use case.',
-      'The visitor needs current terms rather than a cached third-party summary.',
+      'The visitor wants to know who runs the site.',
+      'The visitor wants to find recent articles.',
     ],
     sections: [
       {
@@ -63,33 +63,36 @@ export default defineNuxtConfig({
   agentmarkup: agentmarkupConfig,
 })
 
-// CLI (any other built static site)
-// agentmarkup generate ./dist
-// agentmarkup check ./dist   # CI gate`
+// CLI (agentmarkup.config.mjs)
+export default agentmarkupConfig
+// pnpm exec agentmarkup generate ./dist
+// pnpm exec agentmarkup check ./dist --strict`
 
-const output = `# My Website
+const manifestIntro = `# My Website
 
 > A short description of your website.
 
-Optional instructions for LLMs visiting this site.
+Use https://example.com/llms-full.txt for article text. Cite the original page.
 
-## Pages
+**When to use My Website:**
+
+- The visitor wants to know who runs the site.
+- The visitor wants to find recent articles.`
+
+const pageLinks = `## Pages
 
 - [About](https://example.com/about.md): About us
 - [Blog](https://example.com/blog.md): Latest posts`
 
-const fullOutput = `# My Website
+const output = `${manifestIntro}
 
-> A short description of your website.
+${pageLinks}`
 
-Optional instructions for LLMs visiting this site.
+const fullOutput = `${manifestIntro}
 
 This optional agentmarkup context file expands the published llms.txt manifest with inline same-site markdown content when those mirrors are available.
 
-## Pages
-
-- [About](https://example.com/about.md): About us
-- [Blog](https://example.com/blog.md): Latest posts
+${pageLinks}
 
 ### About
 
@@ -129,7 +132,7 @@ function LlmsTxt() {
             Manually maintaining an llms.txt file means keeping it in sync with your actual pages, remembering the correct markdown format, and resolving relative URLs to absolute ones. agentmarkup handles all of this automatically during your build.
           </p>
           <ul>
-            <li>Your llms.txt is always in sync with your site configuration</li>
+            <li>Generated entries follow your configuration. A hand-written manifest is preserved by default.</li>
             <li>Relative URLs are automatically resolved to absolute URLs</li>
             <li>The output follows the llmstxt.org spec exactly</li>
             <li>Build-time validation catches formatting errors before you deploy</li>
@@ -169,6 +172,7 @@ function LlmsTxt() {
           <h2>Generated output</h2>
           <p>
             The plugin writes <code>llms.txt</code> at the root of your build directory.
+            Set <code>llmsTxt.replaceExisting</code> to regenerate an existing manifest.
           </p>
           <CodeBlock code={output} />
           <p>
@@ -185,6 +189,14 @@ function LlmsTxt() {
             homepage links to <code>/docs/index.md</code>. An entry for{' '}
             <code>/guide/#start</code> points to <code>/docs/guide.md#start</code>.
             The file on disk is <code>guide.md</code>.
+          </p>
+          <p>
+            For a Vite or Astro site under <code>/docs/</code>, set the
+            framework’s <code>base</code> to <code>/docs/</code> too. If you
+            prerender after Vite finishes, run the Node helper{' '}
+            <code>processStaticOutput</code> from <code>@agentmarkup/core/node</code>{' '}
+            on the finished directory. Astro processes emitted pages at{' '}
+            <code>astro:build:done</code>.
           </p>
         </section>
 

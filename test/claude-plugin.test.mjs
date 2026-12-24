@@ -1,8 +1,6 @@
 // Shape and drift checks for the Claude plugin at plugins/agentmarkup/.
 //
-// Plain .mjs on purpose: .node-version pins 22.16.0 and unflagged TypeScript type-stripping only
-// arrived in 22.18.0, so a .ts test would fail for anyone whose version manager honours that file
-// while CI (node-version: 22, floating) stayed green.
+// Keep these checks in plain .mjs so they run directly with node --test.
 //
 // This suite never writes inside the repository. The sync script is only ever called with --check.
 

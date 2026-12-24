@@ -115,6 +115,19 @@ function AiCrawlers() {
             result, run <code>agentmarkup check ./dist --strict</code> with
             the same config. The check includes the managed block.
           </p>
+          <p>
+            After deployment, compare the live <code>robots.txt</code> with
+            the built file. A CDN can add its own rules. The{' '}
+            <a href="/docs/audit/">live audit</a> warns when the same user agent
+            receives conflicting <code>Content-Signal</code> values. Different
+            policies for different user agents are allowed.
+          </p>
+          <p>
+            If another Vite plugin emits <code>_headers</code>, place it before
+            AgentMarkup. The adapter keeps the existing rules and writes the
+            configured Content-Signal and Markdown canonical headers into the
+            same file.
+          </p>
         </section>
 
         <section>

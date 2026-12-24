@@ -52,12 +52,13 @@ Best used in JavaScript or TypeScript web repositories where you can inspect sou
    - Custom final-output pipeline: [assets/templates/core-postbuild.agentmarkup.ts](assets/templates/core-postbuild.agentmarkup.ts)
 7. Build.
    - Run the repo's normal build command.
-   - For `@agentmarkup/cli`, run `agentmarkup generate <outDir>` **after** the site's own build finishes. Use `--dry-run` first to show planned writes without touching anything.
-   - `agentmarkup check <outDir>` validates what is already on disk and never writes, which makes it the right CI gate.
+   - If the CLI owns generation, preview with `agentmarkup generate <outDir> --dry-run` after the site builds. Run `agentmarkup generate <outDir>` to apply the plan. Skip generation if an adapter already produced the files.
+   - Run `agentmarkup check <outDir>` on one output directory at a time with the same configuration. It never writes. Add `--strict` to fail on warnings too.
 8. Audit.
    - Inspect generated HTML and root assets in the deployed output directory.
    - Read [references/audit-and-fix.md](references/audit-and-fix.md) before classifying findings or implementing fixes.
    - If a public URL is available and the user approved it in step 4, audit the deployed site too, because hosting headers and final rewrites can differ from local output.
+   - Report findings for the requested page separately from the optional site score. A missing page fails the audit even if the site root scores 100/100.
 9. Implement fixes and rerun validation until the remaining issues are either resolved or outside AgentMarkup's scope.
    - **Anything beyond the plan approved in step 4 needs fresh approval.** A new file, a command that was not listed, a different audit target, or a different kind of change means stop and present a new plan. Approval covers the plan that was shown, not the rest of the session.
 
