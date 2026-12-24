@@ -155,6 +155,7 @@ export {
   validateLlmsTxtMarkdownCoverage,
 } from './validation/markdown.js';
 export { printReport } from './validation/reporter.js';
+export { sanitizeForTerminal } from './terminal.js';
 export {
   AI_SEARCH_AGENTS,
   BASELINE_JSONLD_TYPES,

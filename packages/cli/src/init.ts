@@ -1,5 +1,6 @@
 import { realpathSync } from 'node:fs';
 import { isAbsolute, relative, sep } from 'node:path';
+import { sanitizeForTerminal } from '@agentmarkup/core';
 import { listStaticPages, type StaticPage } from './process.js';
 
 /** The file `agentmarkup init` writes; the first name the config loader probes. */
@@ -36,10 +37,10 @@ export async function createConfig(options: {
 
   const lines = [
     'export default {',
-    `  site: ${JSON.stringify(site)},`,
-    `  name: ${JSON.stringify(name)},`,
-    ...(home?.description ? [`  description: ${JSON.stringify(home.description)},`] : []),
-    `  outDir: ${JSON.stringify(outDir)},`,
+    `  site: ${literal(site)},`,
+    `  name: ${literal(name)},`,
+    ...(home?.description ? [`  description: ${literal(home.description)},`] : []),
+    `  outDir: ${literal(outDir)},`,
     '  llmsTxt: {',
     '    sections: [',
     '      {',
@@ -49,10 +50,10 @@ export async function createConfig(options: {
       const url = pageUrl(page);
       return [
         '          {',
-        `            title: ${JSON.stringify(page.title ?? url)},`,
-        `            url: ${JSON.stringify(url)},`,
+        `            title: ${literal(page.title ?? url)},`,
+        `            url: ${literal(url)},`,
         ...(page.description
-          ? [`            description: ${JSON.stringify(page.description)},`]
+          ? [`            description: ${literal(page.description)},`]
           : []),
         '          },',
       ];
@@ -62,7 +63,7 @@ export async function createConfig(options: {
     '    ],',
     '  },',
     errorPages.length > 0
-      ? `  markdownPages: { enabled: true, exclude: ${JSON.stringify(errorPages)} },`
+      ? `  markdownPages: { enabled: true, exclude: ${literal(errorPages)} },`
       : '  markdownPages: { enabled: true },',
     '  // robots.txt is left alone until you set aiCrawlers, for example:',
     "  // aiCrawlers: { 'OAI-SearchBot': 'allow', GPTBot: 'disallow' },",
@@ -77,6 +78,15 @@ export async function createConfig(options: {
     pageCount: pages.length,
     insideDir: contains(dir, cwd),
   };
+}
+
+/**
+ * A JavaScript literal of a string or string array. Page text can hold C1 and bidi
+ * controls that JSON.stringify leaves raw; as escapes the value stays the same and
+ * `--dry-run` can print the source.
+ */
+function literal(value: string | string[]): string {
+  return sanitizeForTerminal(JSON.stringify(value));
 }
 
 /** 404.html anywhere, or a status, error or not-found page at the root. */

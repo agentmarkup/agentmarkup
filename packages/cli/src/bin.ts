@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { createRequire } from 'node:module';
-import { run } from './cli.js';
+import { errorMessage, run } from './cli.js';
 
 function resolveVersion(): string {
   try {
@@ -17,8 +17,6 @@ run(process.argv.slice(2), { version: resolveVersion() })
     process.exitCode = code;
   })
   .catch((error: unknown) => {
-    process.stderr.write(
-      `agentmarkup: ${error instanceof Error ? error.message : String(error)}\n`
-    );
+    process.stderr.write(`agentmarkup: ${errorMessage(error)}\n`);
     process.exitCode = 1;
   });

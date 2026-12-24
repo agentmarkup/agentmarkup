@@ -1,6 +1,6 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
-import { printReport } from '@agentmarkup/core';
+import { printReport, sanitizeForTerminal } from '@agentmarkup/core';
 import {
   isAbsoluteHttpUrl,
   loadConfig,
@@ -180,7 +180,7 @@ export async function run(
   }
 
   if (args.command !== 'generate' && args.command !== 'check') {
-    process.stderr.write(`Unknown command: ${args.command}\n\n${HELP}`);
+    process.stderr.write(`Unknown command: ${sanitizeForTerminal(args.command)}\n\n${HELP}`);
     return 2;
   }
 
@@ -240,7 +240,7 @@ async function runInit(args: ParsedArgs, cwd: string): Promise<number> {
   if (!args.site || !isAbsoluteHttpUrl(args.site)) {
     process.stderr.write(
       args.site
-        ? `--site must be an absolute http(s) URL (got ${JSON.stringify(args.site)})\n`
+        ? `--site must be an absolute http(s) URL (got ${sanitizeForTerminal(JSON.stringify(args.site))})\n`
         : 'init requires --site <url>, for example --site https://example.com\n'
     );
     return 2;
@@ -303,7 +303,7 @@ async function runInit(args: ParsedArgs, cwd: string): Promise<number> {
     }
     if (existing && basename(existing) !== INIT_CONFIG_FILE) {
       process.stderr.write(
-        `warning: ${existing} is still present; ${INIT_CONFIG_FILE} takes precedence over it.\n`
+        `warning: ${sanitizeForTerminal(existing)} is still present; ${INIT_CONFIG_FILE} takes precedence over it.\n`
       );
     }
     return 0;
@@ -326,8 +326,8 @@ function report(result: ProcessStaticOutputResult, failed: boolean): void {
   if (result.mode === 'check') {
     for (const finding of result.validationResults) {
       const prefix = finding.severity === 'error' ? 'error' : 'warning';
-      const where = finding.path ? ` (${finding.path})` : '';
-      process.stdout.write(`  ${prefix}: ${finding.message}${where}\n`);
+      const where = finding.path ? ` (${sanitizeForTerminal(finding.path)})` : '';
+      process.stdout.write(`  ${prefix}: ${sanitizeForTerminal(finding.message)}${where}\n`);
     }
     const status =
       failed ? 'FAILED' : result.warningCount > 0 ? 'PASSED (warnings)' : 'PASSED';
@@ -361,6 +361,7 @@ function report(result: ProcessStaticOutputResult, failed: boolean): void {
   });
 }
 
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+/** One line for stderr: messages can quote file names and config values. */
+export function errorMessage(error: unknown): string {
+  return sanitizeForTerminal(error instanceof Error ? error.message : String(error));
 }

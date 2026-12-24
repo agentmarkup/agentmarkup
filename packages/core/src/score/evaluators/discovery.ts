@@ -255,7 +255,7 @@ export const discoveryEvaluators: Record<string, EvaluatorEntry> = {
         if (context.robots.unverified && context.evidence.sitemapSource !== 'robots') {
           return unverified(
             'robots-unverified',
-            `robots.txt could not be verified in time and /sitemap.xml answered HTTP ${sitemap.status}`,
+            `robots.txt ${context.robots.notFetchedState() ?? 'could not be verified in time'} and /sitemap.xml answered HTTP ${sitemap.status}`,
             ['sitemap', 'robotsTxt']
           );
         }

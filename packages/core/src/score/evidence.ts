@@ -34,6 +34,16 @@ export const WORKER_ERROR_MESSAGES = [
   'Checker request budget exhausted.',
 ] as const;
 
+/**
+ * The error strings for a host a collector refused to contact (the website checker
+ * and `@agentmarkup/audit`). No request was sent, so evidence never calls these late.
+ */
+export const HOST_REFUSAL_ERRORS: readonly string[] = [
+  'Host name resolves to a non-public address.',
+  'Host name could not be resolved.',
+  'Request was blocked by checker safety rules.',
+];
+
 export interface EvaluatedBody {
   text: string;
   truncated: boolean;

@@ -2,6 +2,7 @@ import type {
   ContentSignalDirective,
   ContentSignalHeadersConfig,
 } from '../types.js';
+import { sanitizeForTerminal } from '../terminal.js';
 import { httpUrl, isLinkTarget } from './canonical-url.js';
 import { hasControlCharacters } from './sanitize.js';
 
@@ -146,8 +147,8 @@ function normalizeMarkdownCanonicalEntries(
     // The value stands between `<` and `>`: anything else could start a second link.
     if (!isLinkTarget(canonicalUrl)) {
       throw new Error(
-        `[agentmarkup/core] Invalid markdown canonical canonicalUrl ${JSON.stringify(
-          canonicalUrl
+        `[agentmarkup/core] Invalid markdown canonical canonicalUrl ${sanitizeForTerminal(
+          JSON.stringify(canonicalUrl)
         )}. Expected an absolute http(s) URL without spaces, quotes or angle brackets.`
       );
     }
@@ -273,8 +274,9 @@ function normalizeContentSignalPath(path: string): string {
 
 function sanitizeHeadersLineValue(value: string, field: string): string {
   if (hasControlCharacters(value)) {
+    // Build tools print this message as it is, so the value is made visible here.
     throw new Error(
-      `[agentmarkup/core] Invalid ${field} "${value}". _headers values must not contain control characters or newlines.`
+      `[agentmarkup/core] Invalid ${field} "${sanitizeForTerminal(value)}". _headers values must not contain control characters or newlines.`
     );
   }
 

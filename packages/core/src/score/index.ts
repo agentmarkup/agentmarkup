@@ -76,6 +76,7 @@ export type { GainContext } from './formula.js';
 export { evaluateSiteChecks, detectPlatform, detectSurfaces } from './evaluate.js';
 export {
   CHALLENGE_SCAN_CHARS,
+  HOST_REFUSAL_ERRORS,
   MAX_EVALUATED_BODY_CHARS,
   WORKER_ERROR_MESSAGES,
   classifyResource,

@@ -1,3 +1,4 @@
+import { sanitizeForTerminal } from '../terminal.js';
 import type { ValidationResult } from '../types.js';
 
 const RESET = '\x1b[0m';
@@ -50,7 +51,7 @@ export function printReport(opts: {
   } = opts;
 
   console.log('');
-  console.log(`  ${BOLD}${label}${RESET}`);
+  console.log(`  ${BOLD}${sanitizeForTerminal(label)}${RESET}`);
   console.log('');
 
   if (agentCardStatus === 'generated') {
@@ -128,8 +129,8 @@ export function printReport(opts: {
 
   for (const result of validationResults) {
     const icon = result.severity === 'error' ? `${RED}✗${RESET}` : `${YELLOW}⚠${RESET}`;
-    const location = result.path ? `${DIM}${result.path}:${RESET} ` : '';
-    console.log(`  ${icon} ${location}${result.message}`);
+    const location = result.path ? `${DIM}${sanitizeForTerminal(result.path)}:${RESET} ` : '';
+    console.log(`  ${icon} ${location}${sanitizeForTerminal(result.message)}`);
   }
 
   console.log('');

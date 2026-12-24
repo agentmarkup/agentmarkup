@@ -1,5 +1,6 @@
 // Shared evaluation context and result helpers for the per-check evaluators.
 import {
+  HOST_REFUSAL_ERRORS,
   classifyResource,
   findChallengeMarker,
   isHtmlBody,
@@ -35,7 +36,11 @@ import type {
 
 export const MAX_EVIDENCE_CHARS = 600;
 
-/** Evidence strings carry counts, ids, URLs, attribute and header values only. */
+/**
+ * Evidence strings carry counts, ids, URLs, attribute and header values only. They
+ * can hold control characters from the page: whatever prints one to a terminal
+ * passes it through `sanitizeForTerminal` first.
+ */
 export function evidenceText(parts: Array<string | null | undefined>): string {
   const joined = parts.filter((part): part is string => Boolean(part && part.trim())).join('; ');
   const cleaned = joined.replace(/[<>]/g, '').replace(/\s+/g, ' ').trim();
@@ -124,6 +129,15 @@ export class ResourceView {
     return Boolean(this.resource?.headers);
   }
 
+  /** `not fetched (reason)` when the collector did not send the request (spent budget, refused host), else null. */
+  notFetchedState(): string | null {
+    const error = this.resource?.error ?? '';
+    if (this.resource?.skipped) {
+      return `not fetched (${/\btime budget\b/i.test(error) ? 'time' : 'request'} budget exhausted)`;
+    }
+    return HOST_REFUSAL_ERRORS.includes(error) ? `not fetched (${error.replace(/\.$/, '')})` : null;
+  }
+
   /** Short description of why a resource is not usable, for evidence strings. */
   describeState(): string {
     const resource = this.resource;
@@ -131,8 +145,9 @@ export class ResourceView {
       return 'not requested';
     }
     if (this.outcome === 'unverified') {
-      if (resource.skipped) {
-        return 'not fetched (request budget exhausted)';
+      const notFetched = this.notFetchedState();
+      if (notFetched) {
+        return notFetched;
       }
       if (resource.error) {
         return `could not be verified in time (${resource.error.replace(/\.$/, '')})`;

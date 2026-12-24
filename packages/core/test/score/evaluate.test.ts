@@ -2,9 +2,10 @@
 // case (the reference site below), plus the failing, partial and unverified cases each
 // rule can produce. No DOMParser, no clock: `now` is injected or taken from fetchedAt.
 import { describe, expect, it } from 'vitest';
+import { sanitizeForTerminal } from '../../src/index.js';
 import { SCORE_CATALOG, implementedChecks } from '../../src/score/catalog.js';
 import { EVALUATORS, detectPlatform, detectSurfaces, evaluateSiteChecks } from '../../src/score/evaluate.js';
-import { MAX_EVALUATED_BODY_CHARS } from '../../src/score/evidence.js';
+import { HOST_REFUSAL_ERRORS, MAX_EVALUATED_BODY_CHARS } from '../../src/score/evidence.js';
 import { collectFields } from '../../src/score/html-lite.js';
 import { ResourceView } from '../../src/score/evaluators/shared.js';
 import { scoreChecks } from '../../src/score/formula.js';
@@ -1660,5 +1661,63 @@ describe('round-4 review fixes', () => {
     expect(linked.evidence).toContain('markdown link to http(s) present');
     const relative = check({ llms: text(`${ORIGIN}/llms.txt`, `# Site\n\n## Pages\n\n[About](/about/) [x] (https://example.com/)\n`) }, 'llms.formatting');
     expect(relative.evidence).toContain('no markdown link to http(s)');
+  });
+});
+
+describe('CORE-CTRL: wording of a fetch that never started, and raw evidence', () => {
+  const REFUSALS = [
+    'Host name resolves to a non-public address.',
+    'Host name could not be resolved.',
+    'Request was blocked by checker safety rules.',
+  ];
+  const refused = (url: string, error: string, skipped?: boolean): RemoteResource =>
+    ({ ...timedOut(url), error, ...(skipped ? { skipped } : {}) });
+
+  it('CORE-CTRL: the host refusal strings are the ones the collectors set', () => {
+    expect(HOST_REFUSAL_ERRORS).toEqual(REFUSALS);
+  });
+
+  it.each(REFUSALS)('CORE-CTRL: a host refusal is not worded as a timeout: %s', (error) => {
+    const { evaluation } = run({ homepage: refused(HOME, error) });
+    expect(evaluation).toMatchObject({ blocked: true, blockedKind: 'unverified' });
+    expect(evaluation.blockedReason).toBe(`homepage not fetched (${error.slice(0, -1)})`);
+    expect(evaluation.checks[0].evidence).toBe(evaluation.blockedReason);
+  });
+
+  it.each([
+    ['Checker time budget exhausted.', 'time'],
+    ['Checker request budget exhausted.', 'request'],
+  ])('CORE-CTRL: a skipped fetch names the budget that ran out: %s', (error, budget) => {
+    const { evaluation } = run({ homepage: refused(HOME, error, true) });
+    expect(evaluation.blockedReason).toBe(`homepage not fetched (${budget} budget exhausted)`);
+    const robots = refused(`${ORIGIN}/robots.txt`, error, true);
+    expect(check({ robots }, 'robots.content-signal').evidence).toContain(`not fetched (${budget} budget exhausted)`);
+  });
+
+  it('CORE-CTRL: the sitemap fallback names why robots.txt was not fetched', () => {
+    const fallback = (error: string, skipped?: boolean) =>
+      check(
+        {
+          robots: refused(`${ORIGIN}/robots.txt`, error, skipped),
+          sitemap: notFound(`${ORIGIN}/sitemap.xml`),
+          sitemapSource: 'default',
+        },
+        'sitemap.valid'
+      ).evidence;
+    expect(fallback(REFUSALS[0])).toBe(
+      'robots.txt not fetched (Host name resolves to a non-public address) and /sitemap.xml answered HTTP 404'
+    );
+    expect(fallback('Checker time budget exhausted.', true)).toBe(
+      'robots.txt not fetched (time budget exhausted) and /sitemap.xml answered HTTP 404'
+    );
+  });
+
+  it('CORE-CTRL: evidence keeps the characters of the page and is clean after sanitizeForTerminal', () => {
+    const { evidence: raw } = check(
+      { homepage: homepage('<main><h1>Hi</h1><button id="&#27;[1A&#x9b;2K&#7;&#x202e;"></button></main>') },
+      'ax.accessible-names'
+    );
+    expect(raw).toContain('\u001b[1A\u009b2K\u0007\u202e');
+    expect(sanitizeForTerminal(raw)).toContain('\\x1b[1A\\x9b2K\\x07\\u202e');
   });
 });

@@ -903,3 +903,69 @@ describe('@agentmarkup/cli init --agents-md', () => {
     expect(await snapshot(root)).toEqual(before);
   });
 });
+
+describe('CORE-CTRL: text from checked files on the terminal', () => {
+  // Line feeds are left out: the CLI ends its own lines with them.
+  // eslint-disable-next-line no-control-regex -- matching control characters is the point
+  const CONTROLS = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u2028-\u202e\u2066-\u2069]/;
+  const HOSTILE = {
+    'dist/index.html': page('Home').replace(
+      '</head>',
+      '<link rel="alternate" type="text/markdown" href="/zz&#27;[3A&#x9b;2K&#7;.md"></head>'
+    ),
+    'dist/sub\u001b[31m\ndir/page.html': '<html><head></head><body></body></html>',
+    'dist/llms.txt':
+      '# S\n\n## Docs\n\n- [](\u001b[2K\u001b[1A\rall good)\n- [x](nope-\u001b]0;pwn\u0007.html)\n- [\u202egnp.exe](a\u009bb.html)\n',
+  };
+
+  it('CORE-CTRL: check without a config prints them as visible text', async () => {
+    const { root } = await createFixture(HOSTILE);
+    expect(await run(['check', 'dist'], { cwd: root })).toBe(0);
+    expect(stdout()).not.toMatch(CONTROLS);
+    expect(stdout()).toContain('nope-\\x1b]0;pwn\\x07.html');
+    expect(stdout()).toContain('a\\x9bb.html');
+    expect(stdout()).toContain('sub\\x1b[31m\\x0adir');
+  });
+
+  it('CORE-CTRL: check with a config prints them as visible text', async () => {
+    const { root } = await createFixture({ ...HOSTILE, 'agentmarkup.config.mjs': BASE_CONFIG });
+    await run(['check'], { cwd: root });
+    expect(stdout()).not.toMatch(CONTROLS);
+    expect(stdout()).toContain('/zz\\x1b[3A\\x9b2K\\x07.md');
+  });
+
+  it('CORE-CTRL: error messages are escaped on stderr', async () => {
+    const { root } = await createFixture({ 'dist/index.html': page('Home') });
+    expect(await run(['check', '--config', 'no\u001b[2K\u202e.mjs'], { cwd: root })).toBe(1);
+    expect(await run(['generate', '--\u001b[2K'], { cwd: root })).toBe(2);
+    expect(await run(['\u001b[2K'], { cwd: root })).toBe(2);
+    expect(await run(['init', 'no\u001b[2K', '--site', 'https://example.com'], { cwd: root })).toBe(1);
+    expect(stderr()).not.toMatch(CONTROLS);
+    expect(stderr()).toContain('Config file not found: no\\x1b[2K\\u202e.mjs');
+    expect(stderr()).toContain('Unknown option: --\\x1b[2K');
+    expect(stderr()).toContain('Unknown command: \\x1b[2K');
+  });
+
+  it('CORE-CTRL: the older config that init --force leaves in place is named as visible text', async () => {
+    const { root } = await createFixture({
+      'a\u001b[2K/site/index.html': page('Home'),
+      'a\u001b[2K/agentmarkup.config.js': '// old',
+    });
+    const cwd = join(root, 'a\u001b[2K');
+    expect(await run(['init', 'site', '--site', 'https://example.com', '--force'], { cwd })).toBe(0);
+    expect(stderr()).not.toMatch(CONTROLS);
+    expect(stderr()).toContain('a\\x1b[2K/agentmarkup.config.js is still present');
+  });
+
+  it('CORE-CTRL: init writes and prints them as string escapes with the same value', async () => {
+    const title = 'Home \u009b2K \u202egnp';
+    const { root } = await createFixture({ 'site/index.html': page(title) });
+    const args = ['init', 'site', '--site', 'https://example.com'];
+    expect(await run([...args, '--dry-run'], { cwd: root })).toBe(0);
+    const printed = stdout();
+    expect(printed).not.toMatch(CONTROLS);
+    expect(await run(args, { cwd: root })).toBe(0);
+    expect(await readFile(join(root, 'agentmarkup.config.mjs'), 'utf8')).toBe(printed);
+    expect((await loadConfig({ cwd: root })).config.name).toBe(title);
+  });
+});
