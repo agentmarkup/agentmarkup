@@ -50,6 +50,8 @@ An HTTP 404 or 410 on the **requested page** is an error. The separate probe of 
 | **Sitemap** | Checks for `/sitemap.xml`, a `Sitemap:` directive in robots.txt, or common non-standard sitemap paths. |
 | **Page metadata** | Checks for a title, meta description, and canonical link. |
 
+The page checks read everything that was fetched, up to 5 MB per page.
+
 A CDN and an origin can both add a wildcard `Content-Signal` policy. If one declares `ai-train=no` and the other declares `ai-train=yes`, the audit reports both values under `robots.content-signal-conflict`. Different policies for different user agents are allowed. The score checks for the presence of a policy independently of that warning.
 
 ## The agent-readiness score (`--score`)

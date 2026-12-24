@@ -16,6 +16,7 @@ import {
 import { evaluateSiteChecks, scoreChecks, type ScoreReport } from '@agentmarkup/core/score';
 import { collectSiteEvidence, type CollectOptions } from './collect.js';
 import { countByLevel, worstLevel, type AuditFinding } from './findings.js';
+import { declaresSitemap } from './linear-scan.js';
 import { safeFetch, type FetchResult } from './net.js';
 
 export interface AuditOptions {
@@ -160,7 +161,7 @@ export async function audit(
   let sitemap = await fetchSitemap('/sitemap.xml');
   // Only probe common non-standard names when the default path is not a real
   // sitemap and robots.txt does not declare one — keeps the extra fetches rare.
-  if (!isXmlSitemap(sitemap) && !/^\s*sitemap\s*:/im.test(robots.body ?? '')) {
+  if (!isXmlSitemap(sitemap) && !declaresSitemap(robots.body ?? '')) {
     for (const path of SITEMAP_FALLBACK_PATHS) {
       const candidate = await fetchSitemap(path);
       if (isXmlSitemap(candidate)) {

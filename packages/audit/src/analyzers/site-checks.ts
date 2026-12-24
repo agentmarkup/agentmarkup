@@ -9,13 +9,25 @@ import {
 import { CRAWLER_AGENTS } from '../agents.js';
 import type { AuditFinding, AuditLevel } from '../findings.js';
 import { finding } from '../findings.js';
+import {
+  collapseRobotsBlanks,
+  collectTags,
+  declaresSitemap,
+  defuseLlmsTxtBrackets,
+  findTitleText,
+  hasEmptyRootContainer,
+  hasNonEmptyContentAttr,
+  looksLikeHtmlDocument,
+  relHasAlternate,
+  removeBlocks,
+  removeTags,
+  robotsFieldValue,
+} from '../linear-scan.js';
 import type { FetchResult } from '../net.js';
 
 function levelFromSeverity(severity: ValidationResult['severity']): AuditLevel {
   return severity === 'error' ? 'error' : 'warn';
 }
-
-const HTML_BODY_RE = /^(?:\uFEFF)?\s*(?:<!--[\s\S]*?-->\s*)*(?:<!doctype\s+html|<html[\s>])/i;
 
 /**
  * Whether a fetched text resource (llms.txt, robots.txt) is a genuine text
@@ -32,7 +44,7 @@ export function isRealTextResource(res: FetchResult): boolean {
   if (contentType.includes('text/html')) {
     return false;
   }
-  return !HTML_BODY_RE.test(res.body);
+  return !looksLikeHtmlDocument(res.body);
 }
 
 /** A JSON-LD `@graph` container wraps the real typed nodes in an array. */
@@ -51,24 +63,23 @@ const EXPECTED_CRAWLERS: AiCrawlersConfig = Object.fromEntries(
   CRAWLER_AGENTS.map((agent) => [agent.id, 'allow' as const])
 );
 
-export function stripTags(html: string): string {
-  return html
-    .replace(/<(script|style|template|noscript)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ')
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
+/**
+ * The text a page shows without JavaScript. Reads the whole body: a cut would
+ * change the verdicts, and could leave half a tag that then counts as text. The
+ * scans are linear and the fetch already limits the body size.
+ */
+export function visibleText(html: string): string {
+  const markup = removeBlocks(html, ['script', 'style', 'template', 'noscript'], true);
+  return removeTags(markup, false).replace(/\s+/g, ' ').trim();
 }
-
-const EMPTY_ROOT_RE =
-  /<(?:div|main)\b[^>]*\bid=(['"])(?:root|app|__next|__nuxt|svelte)\1[^>]*>\s*<\/(?:div|main)>/i;
 
 /** Flags pages whose raw HTML has no meaningful content — invisible to crawlers that do not run JS. */
 export function analyzeJsDependence(control: FetchResult): AuditFinding[] {
   if (control.error || !control.body || (control.status ?? 0) >= 400) {
     return [];
   }
-  const text = stripTags(control.body);
-  const emptyRoot = EMPTY_ROOT_RE.test(control.body);
+  const text = visibleText(control.body);
+  const emptyRoot = hasEmptyRootContainer(control.body);
 
   if (text.length < 200 && emptyRoot) {
     return [
@@ -140,17 +151,17 @@ function parseContentSignal(body: string) {
       continue;
     }
     const record = line.split('#', 1)[0].trim();
-    const agent = record.match(/^user-agent\s*:\s*(.+)$/i);
+    const agent = robotsFieldValue(record, 'user-agent');
     if (agent) {
       if (hasRules) finishGroup();
-      agents.push(agent[1].toLowerCase());
+      agents.push(agent.toLowerCase());
       continue;
     }
     if (/^(allow|disallow)\s*:/i.test(record)) hasRules = true;
-    const signal = record.match(/^content-signal\s*:\s*(.+)$/i);
+    const signal = robotsFieldValue(record, 'content-signal');
     if (!signal) continue;
     hasRules = true;
-    for (const pair of signal[1].split(',')) {
+    for (const pair of signal.split(',')) {
       const eq = pair.indexOf('=');
       if (eq < 1) continue;
       const key = pair.slice(0, eq).trim().toLowerCase();
@@ -193,7 +204,9 @@ export function analyzeRobots(robots: FetchResult): AuditFinding[] {
   }
 
   const body = robots.body ?? '';
-  const blocked = findBlockedCrawlers(body, EXPECTED_CRAWLERS, { includeManaged: true });
+  const blocked = findBlockedCrawlers(collapseRobotsBlanks(body), EXPECTED_CRAWLERS, {
+    includeManaged: true,
+  });
   if (blocked.length > 0) {
     findings.push({
       code: 'robots.blocks-crawlers',
@@ -267,7 +280,7 @@ export function analyzeMachineReadable(
   // llms.txt
   const llmsOk = isRealTextResource(llms);
   if (llmsOk) {
-    const results = validateLlmsTxt(llms.body ?? '');
+    const results = validateLlmsTxt(defuseLlmsTxtBrackets(llms.body ?? ''));
     const errors = results.filter((r) => r.severity === 'error');
     findings.push(
       errors.length > 0
@@ -374,11 +387,8 @@ export function analyzeMachineReadable(
 }
 
 function hasMarkdownAlternate(html: string): boolean {
-  const links = html.match(/<link\b[^>]*>/gi) ?? [];
-  return links.some(
-    (link) =>
-      /\brel=["']?[^"'>]*\balternate\b/i.test(link) &&
-      /\btype=["']?text\/markdown\b/i.test(link)
+  return collectTags(html, 'link').some(
+    (link) => relHasAlternate(link) && /\btype=["']?text\/markdown\b/i.test(link)
   );
 }
 
@@ -427,7 +437,7 @@ export function isXmlSitemap(sitemap: FetchResult): boolean {
     !sitemap.error && (sitemap.status ?? 0) < 400 && body.length > 0;
   const looksXml =
     /<(?:urlset|sitemapindex)\b/i.test(body) || /^\s*<\?xml/i.test(body);
-  const isHtml = contentType.includes('text/html') || HTML_BODY_RE.test(body);
+  const isHtml = contentType.includes('text/html') || looksLikeHtmlDocument(body);
   return reachable && looksXml && !isHtml;
 }
 
@@ -435,7 +445,7 @@ export function analyzeSitemap(
   sitemap: FetchResult,
   robots: FetchResult
 ): AuditFinding[] {
-  const declaredInRobots = /^\s*sitemap\s*:/im.test(robots.body ?? '');
+  const declaredInRobots = declaresSitemap(robots.body ?? '');
 
   if (isXmlSitemap(sitemap) || declaredInRobots) {
     return [
@@ -466,16 +476,14 @@ export function analyzeSitemap(
  * Normalises HTML for a body-similarity comparison: drops the head, scripts,
  * styles, tags, and runs of whitespace, so two renders of the same SPA shell
  * compare equal even when a nonce, a hashed asset name, or a timestamp differs.
+ * Reads the whole body: two different pages cut at the same place can look equal.
  */
-function normalizeBodyForComparison(html: string): string {
-  return html
-    .replace(/<head\b[\s\S]*?<\/head>/gi, ' ')
-    .replace(/<script\b[\s\S]*?<\/script>/gi, ' ')
-    .replace(/<style\b[\s\S]*?<\/style>/gi, ' ')
-    .replace(/<[^>]*>/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .toLowerCase();
+export function normalizeBodyForComparison(html: string): string {
+  let body = html;
+  for (const name of ['head', 'script', 'style']) {
+    body = removeBlocks(body, [name], false);
+  }
+  return removeTags(body, true).replace(/\s+/g, ' ').trim().toLowerCase();
 }
 
 /**
@@ -580,21 +588,16 @@ export function analyzeMetadata(control: FetchResult): AuditFinding[] {
   const html = control.body;
   const missing: string[] = [];
 
-  const titleMatch = /<title\b[^>]*>([\s\S]*?)<\/title>/i.exec(html);
-  if (!titleMatch || titleMatch[1].trim().length === 0) {
+  if (!findTitleText(html)?.trim()) {
     missing.push('title');
   }
 
-  const metas = html.match(/<meta\b[^>]*>/gi) ?? [];
-  const hasDescription = metas.some(
-    (tag) =>
-      /\bname=["']?description["']?/i.test(tag) &&
-      /\bcontent=["'][^"']*\S[^"']*["']/i.test(tag)
+  const hasDescription = collectTags(html, 'meta').some(
+    (tag) => /\bname=["']?description["']?/i.test(tag) && hasNonEmptyContentAttr(tag)
   );
   if (!hasDescription) missing.push('description');
 
-  const links = html.match(/<link\b[^>]*>/gi) ?? [];
-  const hasCanonical = links.some((link) =>
+  const hasCanonical = collectTags(html, 'link').some((link) =>
     /\brel=["']?canonical\b/i.test(link)
   );
   if (!hasCanonical) missing.push('canonical');

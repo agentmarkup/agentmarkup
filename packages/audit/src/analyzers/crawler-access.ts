@@ -1,7 +1,7 @@
 import type { CrawlerAgent } from '../agents.js';
 import type { AuditFinding } from '../findings.js';
 import type { FetchResult } from '../net.js';
-import { stripTags } from './site-checks.js';
+import { visibleText } from './site-checks.js';
 
 export interface AgentProbe {
   agent: CrawlerAgent;
@@ -16,11 +16,10 @@ export interface AgentProbe {
  */
 function isThinnerThanBrowser(
   controlTextLength: number,
-  crawlerBody: string | null
+  crawlerTextLength: number
 ): boolean {
-  if (controlTextLength < 500) return false;
-  const crawlerTextLength = stripTags(crawlerBody ?? '').length;
   return (
+    controlTextLength >= 500 &&
     crawlerTextLength < controlTextLength * 0.4 &&
     controlTextLength - crawlerTextLength >= 500
   );
@@ -58,7 +57,7 @@ export function analyzeCrawlerAccess(
 ): AuditFinding[] {
   const findings: AuditFinding[] = [];
   const controlClass = statusClass(control.status);
-  const controlTextLength = stripTags(control.body ?? '').length;
+  const controlTextLength = visibleText(control.body ?? '').length;
 
   if (control.error || controlClass !== 2) {
     // This is the requested page. The separate not-found probe expects a 404.
@@ -96,8 +95,8 @@ export function analyzeCrawlerAccess(
     }
 
     if (botClass === 2) {
-      if (isThinnerThanBrowser(controlTextLength, result.body)) {
-        const crawlerTextLength = stripTags(result.body ?? '').length;
+      const crawlerTextLength = visibleText(result.body ?? '').length;
+      if (isThinnerThanBrowser(controlTextLength, crawlerTextLength)) {
         findings.push({
           code: 'crawler.content-differential',
           level: 'warn',
