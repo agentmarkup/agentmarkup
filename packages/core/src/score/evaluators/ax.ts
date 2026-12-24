@@ -73,6 +73,7 @@ export const axEvaluators: Record<string, EvaluatorEntry> = {
         controls.unnamed.length > 0
           ? `unnamed: ${unnamed}${controls.unnamed.length > LISTED_UNNAMED ? ` and ${controls.unnamed.length - LISTED_UNNAMED} more` : ''}`
           : '',
+        controls.unread > 0 ? `${controls.unread} controls nested too deeply to read` : '',
       ]
         .filter(Boolean)
         .join('; ');

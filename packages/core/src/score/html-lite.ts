@@ -250,14 +250,64 @@ function closingIndexesOf(tokens: TagToken[]): Int32Array {
   return closes;
 }
 
+/** Where the inner markup of the element opened at `tokens[index]` ends (its start when it has none). */
+function innerEnd(tokens: TagToken[], index: number): number {
+  const close = closingIndexesOf(tokens)[index];
+  return close === -1 ? tokens[index].end : tokens[close].start;
+}
+
 /** Inner markup of the element opened at `tokens[index]` (same-name nesting honoured). */
 export function elementInnerHtml(html: string, tokens: TagToken[], index: number): string {
-  const open = tokens[index];
-  if (open.closing || open.selfClosing) {
-    return '';
+  return html.slice(tokens[index].end, innerEnd(tokens, index));
+}
+
+/**
+ * Hands out inner markup for a collector that scans it element by element, in document
+ * order. Elements nested in each other would have the same markup scanned once per level,
+ * quadratic in the page. So an element that starts after everything read so far is always
+ * read, and one that overlaps it draws on a budget of `INNER_BUDGET_PAGES` times the page
+ * (plus a floor for small pages); once that is spent, overlapping elements go unread.
+ * Real pages stay far below it: the nested share of the score fixtures is under half a page.
+ */
+const INNER_BUDGET_PAGES = 8;
+const INNER_BUDGET_FLOOR = 65_536;
+
+class InnerMarkupReader {
+  private budget: number;
+  private readEnd = 0;
+
+  constructor(
+    private readonly source: string,
+    private readonly tokens: TagToken[]
+  ) {
+    this.budget = INNER_BUDGET_PAGES * source.length + INNER_BUDGET_FLOOR;
   }
-  const close = closingIndexesOf(tokens)[index];
-  return close === -1 ? '' : html.slice(open.end, tokens[close].start);
+
+  /** The inner markup of the element, or null when it overlaps and no longer fits. */
+  read(index: number): string | null {
+    const start = this.tokens[index].end;
+    const end = innerEnd(this.tokens, index);
+    if (start < this.readEnd) {
+      if (end - start > this.budget) {
+        return null;
+      }
+      this.budget -= end - start;
+    }
+    this.readEnd = Math.max(this.readEnd, end);
+    return this.source.slice(start, end);
+  }
+
+  /**
+   * For an element `read` refused: the rest of the page from its start, or null when an
+   * element already read contains it. Happens once, since that rest contains all that follow.
+   */
+  restUnlessContained(index: number): string | null {
+    if (innerEnd(this.tokens, index) <= this.readEnd) {
+      return null;
+    }
+    this.readEnd = this.source.length;
+    return this.source.slice(this.tokens[index].end);
+  }
 }
 
 function roleTokens(attrs: Record<string, string>): string[] {
@@ -337,6 +387,7 @@ export interface AnchorEntry {
 export function collectAnchors(html: string, baseUrl: string): AnchorEntry[] {
   const source = controlBodyHtml(html);
   const tokens = tokenizeTags(source);
+  const inner = new InnerMarkupReader(source, tokens);
   const out: AnchorEntry[] = [];
   let base: URL | null = null;
   try {
@@ -360,7 +411,7 @@ export function collectAnchors(html: string, baseUrl: string): AnchorEntry[] {
     out.push({
       href,
       resolved,
-      text: textOfFragment(elementInnerHtml(source, tokens, index)),
+      text: textOfFragment(inner.read(index) ?? ''),
       attrs: token.attrs,
     });
   });
@@ -380,6 +431,8 @@ export interface ControlSummary {
   total: number;
   named: number;
   unnamed: ControlEntry[];
+  /** Unnamed controls whose contents were not read (see `InnerMarkupReader`). */
+  unread: number;
 }
 
 const INPUT_CONTROL_TYPES = new Set(['submit', 'button', 'image']);
@@ -478,7 +531,8 @@ export function innerHasSvgTitle(inner: string): boolean {
 export function collectControls(html: string): ControlSummary {
   const source = controlBodyHtml(html);
   const tokens = tokenizeTags(source);
-  const summary: ControlSummary = { total: 0, named: 0, unnamed: [] };
+  const reader = new InnerMarkupReader(source, tokens);
+  const summary: ControlSummary = { total: 0, named: 0, unnamed: [], unread: 0 };
   tokens.forEach((token, index) => {
     if (token.closing) {
       return;
@@ -498,10 +552,13 @@ export function collectControls(html: string): ControlSummary {
     if (!named && token.name === 'input') {
       named = hasText(attrs.value) || (inputType === 'image' && hasText(attrs.alt));
     }
+    let unread = false;
     if (!named && token.name !== 'input') {
-      const inner = elementInnerHtml(source, tokens, index);
+      const inner = reader.read(index);
+      unread = inner === null;
       named =
-        textOfFragment(inner).length > 0 || innerHasImageAlt(inner) || innerHasSvgTitle(inner);
+        inner !== null &&
+        (textOfFragment(inner).length > 0 || innerHasImageAlt(inner) || innerHasSvgTitle(inner));
     }
     if (!named && token.name !== 'input' && hasText(attrs.value)) {
       named = true;
@@ -510,6 +567,9 @@ export function collectControls(html: string): ControlSummary {
     if (named) {
       summary.named += 1;
     } else {
+      if (unread) {
+        summary.unread += 1;
+      }
       summary.unnamed.push({
         tag: token.name,
         id: attrs.id ?? null,
@@ -849,10 +909,15 @@ export function jsonLdTypes(node: JsonLdNode): string[] {
 
 // ------------------------------------------------------- attribute text scan
 
-/** alt, aria-label and title values plus the text of aria-hidden or hidden elements. */
+/**
+ * alt, aria-label and title values plus the text of aria-hidden or hidden elements. A hidden
+ * element too deeply nested to read is skipped when one already read contains it; otherwise
+ * the rest of the page stands in for it, so no hidden text escapes the scan.
+ */
 export function collectAttributeTexts(html: string): string[] {
   const source = controlBodyHtml(html);
   const tokens = tokenizeTags(source);
+  const inner = new InnerMarkupReader(source, tokens);
   const out: string[] = [];
   tokens.forEach((token, index) => {
     if (token.closing) {
@@ -866,7 +931,7 @@ export function collectAttributeTexts(html: string): string[] {
     }
     const ariaHidden = (token.attrs['aria-hidden'] ?? '').trim().toLowerCase();
     if (ariaHidden === 'true' || token.attrs.hidden !== undefined) {
-      const text = textOfFragment(elementInnerHtml(source, tokens, index));
+      const text = textOfFragment(inner.read(index) ?? inner.restUnlessContained(index) ?? '');
       if (text) {
         out.push(text);
       }
@@ -909,10 +974,9 @@ export function parseContentSignal(body: string): ContentSignalParse {
   const directives: Record<string, string> = {};
   const raw: string[] = [];
   let present = false;
-  const re = /^[ \t]*content-signal[ \t]*:[ \t]*(.+?)[ \t]*$/gim;
-  let match: RegExpExecArray | null;
-  while ((match = re.exec(body)) !== null) {
-    const value = match[1].trim();
+  for (const line of body.split(/[\n\r\u2028\u2029]/)) {
+    const prefix = /^[ \t]*content-signal[ \t]*:/i.exec(line);
+    const value = prefix ? line.slice(prefix[0].length).trim() : '';
     if (!value) continue;
     present = true;
     raw.push(value);

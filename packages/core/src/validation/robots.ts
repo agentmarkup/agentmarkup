@@ -1,5 +1,6 @@
 import type { AiCrawlersConfig, ValidationResult } from '../types.js';
 import { findBlockedCrawlers } from '../generators/robots-txt.js';
+import { fieldValue } from '../linear-text.js';
 
 export function validateRobotsTxt(
   robotsTxt: string | null,
@@ -29,8 +30,9 @@ export function validateRobotsTxtSyntax(robotsTxt: string): ValidationResult[] {
     if (!record) return;
 
     const where = `robots.txt line ${index + 1}`;
-    const [, field, value] = record.match(/^([a-z][a-z0-9_-]*)\s*:\s*(.*)$/i) ?? [];
-    if (field === undefined) {
+    const value = fieldValue(record, /^[a-z][a-z0-9_-]*\s*:/i);
+    const field = record.slice(0, record.indexOf(':')).trimEnd();
+    if (value === null) {
       results.push({
         severity: 'warning',
         message: `${where} is not a "field: value" record, so crawlers ignore it`,

@@ -1,6 +1,7 @@
 // discovery: sitemap.valid, sitemap.lastmod, llms.agent-instruction, llms.exists,
 // llms.formatting, llms.modular, llms.discovery-link, link.headers-discovery.
 import { blockPattern, scanBlocks } from '../../html-scan.js';
+import { trimEndChars } from '../../linear-text.js';
 import { splitFrontmatter } from '../evidence.js';
 import { collapseWhitespace, collectLinkTags } from '../html-lite.js';
 import {
@@ -200,7 +201,7 @@ function findModularLink(body: string, selfUrl: string | null): string | null {
     targets.push(match[1]);
   }
   for (const match of body.matchAll(BARE_URL_RE)) {
-    targets.push(match[0].replace(/[.,;:!?]+$/, ''));
+    targets.push(trimEndChars(match[0], '.,;:!?'));
   }
   let self: string | null = null;
   try {

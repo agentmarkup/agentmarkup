@@ -3,6 +3,7 @@ import type {
   ContentSignalHeadersConfig,
   CrawlerDirective,
 } from '../types.js';
+import { fieldValue } from '../linear-text.js';
 import { generateContentSignalHeaderValue } from './headers.js';
 import { hasControlCharacters } from './sanitize.js';
 
@@ -150,18 +151,18 @@ function rootDirectives(
     }
 
     const record = trimmed.split('#', 1)[0].trim();
-    const agent = record.match(/^user-agent\s*:\s*(.+)$/i);
+    const agent = fieldValue(record, /^user-agent\s*:/i);
     if (agent) {
       if (hasRules) finishGroup();
-      agents.push(agent[1].toLowerCase());
+      agents.push(agent.toLowerCase());
       continue;
     }
 
-    const rule = record.match(/^(allow|disallow)\s*:\s*(.*)$/i);
-    if (rule) {
+    const rule = fieldValue(record, /^(?:allow|disallow)\s*:/i);
+    if (rule !== null) {
       hasRules = true;
-      if (rule[2] === '/' && root !== 'allow') {
-        root = rule[1].toLowerCase() as CrawlerDirective;
+      if (rule === '/' && root !== 'allow') {
+        root = /^allow/i.test(record) ? 'allow' : 'disallow';
       }
     }
   }

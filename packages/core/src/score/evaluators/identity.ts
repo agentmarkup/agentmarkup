@@ -1,5 +1,6 @@
 // identity: meta.completeness, meta.noindex, jsonld.identity, jsonld.org-completeness,
 // jsonld.same-as, jsonld.type-breadth, jsonld.syntax, trust.anchors.
+import { trimEndChars } from '../../linear-text.js';
 import { BASELINE_JSONLD_TYPES, IDENTITY_TYPES, NON_ORGANIZATION_IDENTITY_TYPES } from '../catalog.js';
 import {
   collectLinkTags,
@@ -51,7 +52,7 @@ function typeLabel(node: JsonLdNode): string {
 }
 
 function normalizePath(path: string): string {
-  const trimmed = path.replace(/\/+$/, '');
+  const trimmed = trimEndChars(path, '/');
   return trimmed === '' ? '/' : trimmed;
 }
 
