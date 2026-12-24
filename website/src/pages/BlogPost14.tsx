@@ -146,7 +146,7 @@ function SignalGrid({
   const handleGridKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>, index: number) => {
     const grid = event.currentTarget.closest('[role="grid"]')
     const columns = GRID_COLUMNS
-    let nextIndex = index
+    let nextIndex: number
     if (event.key === 'ArrowRight') nextIndex = Math.min(fortune500.length - 1, index + 1)
     else if (event.key === 'ArrowLeft') nextIndex = Math.max(0, index - 1)
     else if (event.key === 'ArrowDown') nextIndex = Math.min(fortune500.length - 1, index + columns)

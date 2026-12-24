@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef } from 'react';
 
 import { registerStudioTools } from './webmcp';
 import type { StudioToolDeps } from './webmcp';
@@ -19,8 +19,11 @@ export default function StudioAgentTools({
 }: StudioAgentToolsProps) {
   const depsRef = useRef(deps);
   const onStatusRef = useRef(onStatus);
-  depsRef.current = deps;
-  onStatusRef.current = onStatus;
+
+  useLayoutEffect(() => {
+    depsRef.current = deps;
+    onStatusRef.current = onStatus;
+  }, [deps, onStatus]);
 
   useEffect(() => {
     const controller = new AbortController();

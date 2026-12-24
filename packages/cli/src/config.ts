@@ -50,7 +50,8 @@ export async function loadConfig(options: {
     imported = await import(pathToFileURL(configFile).href);
   } catch (error) {
     throw new Error(
-      `Failed to load config ${configFile}: ${error instanceof Error ? error.message : String(error)}`
+      `Failed to load config ${configFile}: ${error instanceof Error ? error.message : String(error)}`,
+      { cause: error }
     );
   }
 

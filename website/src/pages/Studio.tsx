@@ -2,7 +2,6 @@ import {
   useCallback,
   useEffect,
   useMemo,
-  useReducer,
   useRef,
   useState,
   type Dispatch,
@@ -437,11 +436,7 @@ function useStableIds(length: number, prefix: string) {
 }
 
 function Studio() {
-  const [state, dispatch] = useReducer(
-    studioReducer,
-    undefined,
-    createInitialState
-  );
+  const [state, setState] = useState(createInitialState);
   const [agentStatus, setAgentStatus] = useState<AgentStatus>('unknown');
   const [adapter, setAdapter] = useState<AdapterName>('vite');
   const [activeArtifact, setActiveArtifact] = useState<ArtifactKey>('llms');
@@ -472,7 +467,6 @@ function Studio() {
   const starterRef = useRef<HTMLElement>(null);
   const siteInputRef = useRef<HTMLInputElement>(null);
   const stateRef = useRef(state);
-  stateRef.current = state;
 
   const hideStarter = useCallback(() => {
     if (starterRef.current?.contains(document.activeElement)) {
@@ -484,6 +478,7 @@ function Studio() {
   const applyAction = useCallback((action: StudioAction) => {
     const previousState = stateRef.current;
     const nextState = studioReducer(previousState, action);
+    // Tools can read the result immediately, before React renders the batch.
     stateRef.current = nextState;
 
     if (action.source === 'agent') {
@@ -515,8 +510,8 @@ function Studio() {
       setAgentFlash(null);
     }
 
-    dispatch(action);
-  }, [dispatch, hideStarter]);
+    setState(nextState);
+  }, [hideStarter]);
 
   const draft = state.draft;
   const pristine = isPristineDraft(draft);
@@ -531,10 +526,6 @@ function Studio() {
   const deps = useMemo<StudioToolDeps>(
     () => ({
       getState: () => stateRef.current,
-      // React processes dispatches asynchronously, but tool results read the
-      // reducer's summary immediately after dispatching; pre-apply the pure
-      // reducer to the ref so getState is never one action behind. The render
-      // pass re-syncs the ref to React's own (identical) result.
       dispatch: applyAction,
       compile: compileDraft,
       detect: detectContradictions,

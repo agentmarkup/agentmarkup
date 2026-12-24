@@ -18,6 +18,10 @@ pnpm audit
 
 CI checks production and development dependencies. When updating build tools, check whether their versions still need the overrides in `pnpm-workspace.yaml`.
 
+ESLint 10 [looks up configuration for each file](https://eslint.org/docs/latest/use/migrate-to-10.0.0). The [root config](./eslint.config.mjs) covers packages, the Vite example, scripts and tests. The [website config](./website/eslint.config.js) applies React rules to TypeScript and uses separate globals for Node scripts and the Pages worker. Set `tsconfigRootDir` to `import.meta.dirname` in both configs so one command can check files from both projects.
+
+Run `pnpm -C website lint` for the site alone. To check changes across both configs from the repository root, use a command like `pnpm exec eslint packages/cli/src/config.ts website/src/pages/Studio.tsx`. Run `pnpm lint` for the full check before pushing.
+
 The Astro suite builds a real page with an optimized SVG and checks the emitted HTML, Markdown and both manifests. Run it with `pnpm -C packages/astro test`. For a minimal Vite build, run `pnpm -C examples/vite-react build`. Its client-rendered shell intentionally triggers the thin HTML warning.
 
 ## Repo Layout

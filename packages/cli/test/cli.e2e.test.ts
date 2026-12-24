@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { existsSync } from 'node:fs';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { run } from '../src/index.js';
+import { loadConfig, run } from '../src/index.js';
 
 const createdRoots: string[] = [];
 const tempFixturesDir = join(process.cwd(), 'test', '.tmp');
@@ -430,6 +430,18 @@ describe('@agentmarkup/cli check', () => {
 });
 
 describe('@agentmarkup/cli resolution and errors', () => {
+  it('keeps the original import error and identifies the failing config', async () => {
+    const config = 'agentmarkup.config.mjs';
+    const { root } = await createFixture({
+      [config]: "throw new TypeError('missing setting')",
+    });
+
+    await expect(loadConfig({ cwd: root })).rejects.toMatchObject({
+      message: `Failed to load config ${join(root, config)}: missing setting`,
+      cause: expect.objectContaining({ name: 'TypeError', message: 'missing setting' }),
+    });
+  });
+
   it('never auto-guesses public/ as the output directory', async () => {
     const fixture = await createFixture({
       'agentmarkup.config.mjs': BASE_CONFIG,

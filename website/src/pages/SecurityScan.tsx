@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useRef, useState, useSyncExternalStore } from 'react';
 import type { FormEvent } from 'react';
 
 import { normalizeWebsiteInput } from '../normalizeWebsiteInput';
@@ -66,6 +66,11 @@ class SecurityScanTurnstileError extends SecurityScanRequestError {
     this.name = 'SecurityScanTurnstileError';
     this.siteKey = siteKey;
   }
+}
+
+// A shared URL only prefills the form on page load. Later edits belong to the user.
+function subscribeInitialUrl() {
+  return () => {};
 }
 
 function getInitialUrl(): string {
@@ -268,7 +273,9 @@ function buildReportMarkdown(
 }
 
 function SecurityScan() {
-  const [targetUrl, setTargetUrl] = useState('');
+  const initialUrl = useSyncExternalStore(subscribeInitialUrl, getInitialUrl, () => '');
+  const [editedUrl, setEditedUrl] = useState<string | null>(null);
+  const targetUrl = editedUrl ?? initialUrl;
   const [authorized, setAuthorized] = useState(false);
   const [needsConsent, setNeedsConsent] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -367,18 +374,13 @@ function SecurityScan() {
   });
 
   useEffect(() => {
-    // Pre-fill the URL from a ?url= deep link, but never auto-run: a scan may
-    // only start after the user affirmatively accepts the authorization
-    // checkbox and clicks. This keeps authorization and Terms acceptance on
-    // every scan path, including shared links.
-    const initialUrl = getInitialUrl();
+    // Normalize the shared link. Only an authorized form submission starts a scan.
     if (!initialUrl) return;
-    setTargetUrl(initialUrl);
-
     const nextUrl = new URL(window.location.href);
-    nextUrl.searchParams.set('url', initialUrl.trim());
+    if (nextUrl.searchParams.get('url') === initialUrl) return;
+    nextUrl.searchParams.set('url', initialUrl);
     window.history.replaceState({}, '', nextUrl);
-  }, []);
+  }, [initialUrl]);
 
   useEffect(() => {
     const challenge = turnstileChallenge;
@@ -470,7 +472,7 @@ function SecurityScan() {
     setFieldError(null);
     setNeedsConsent(false);
     setAuthorized(false);
-    setTargetUrl('');
+    setEditedUrl('');
     setTurnstileChallenge(null);
     setFindingFilter('all');
     window.scrollTo({ top: 0 });
@@ -511,12 +513,10 @@ function SecurityScan() {
                 placeholder="https://example.com"
                 value={targetUrl}
                 onChange={(event) => {
-                  setTargetUrl(event.target.value);
+                  setEditedUrl(event.target.value);
                   if (fieldError) setFieldError(null);
                 }}
-                onBlur={() =>
-                  setTargetUrl((currentUrl) => normalizeWebsiteInput(currentUrl))
-                }
+                onBlur={(event) => setEditedUrl(normalizeWebsiteInput(event.currentTarget.value))}
                 inputMode="url"
                 autoComplete="url"
                 spellCheck={false}

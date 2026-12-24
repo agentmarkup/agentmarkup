@@ -5,6 +5,8 @@ import { defineConfig, globalIgnores } from 'eslint/config'
 
 export default defineConfig([
   globalIgnores(['**/dist/**', '**/node_modules/**']),
+  // ESLint 10 can load both this config and website/eslint.config.js in one run.
+  { languageOptions: { parserOptions: { tsconfigRootDir: import.meta.dirname } } },
   {
     files: ['packages/core/**/*.{ts,js}', 'packages/vite/**/*.{ts,js}', 'packages/astro/**/*.{ts,js}', 'packages/next/**/*.{ts,js}', 'packages/cli/**/*.{ts,js}', 'packages/nuxt/**/*.{ts,js}', 'packages/audit/**/*.{ts,js}'],
     extends: [js.configs.recommended, tseslint.configs.recommended],

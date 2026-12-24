@@ -81,6 +81,8 @@ The build preserves curated `llms.txt` files, Markdown mirrors, crawler rules an
 import { processStaticOutput, loadConfig, resolveOutDir } from '@agentmarkup/cli';
 ```
 
+If importing the config module fails, `loadConfig({ cwd })` rejects with an error that names the file. Inspect `error.cause` for the original exception.
+
 All `@agentmarkup/core` helpers are re-exported as well.
 
 ## License

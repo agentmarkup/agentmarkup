@@ -164,7 +164,7 @@ pnpm -C website verify:seo
 pnpm audit
 ```
 
-`pnpm audit` checks workspace dependencies, including development tools. See the [contribution and release guide](./CONTRIBUTING.md) for the [Vite example](./examples/vite-react), the [documentation site](./website) and manual deployments.
+`pnpm lint` runs ESLint 10 across the packages, [Vite example](./examples/vite-react), [website](./website) and repository scripts and tests. `pnpm audit` checks workspace dependencies, including development tools. See the [contribution and release guide](./CONTRIBUTING.md) for focused checks and manual deployments.
 
 ## Claude Code plugin
 

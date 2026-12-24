@@ -280,6 +280,27 @@ describe('AgentMarkup Studio page', () => {
     expect(container.querySelector<HTMLDetailsElement>('.studio-connect')?.open).toBe(false);
   });
 
+  it('makes consecutive tool edits visible before React renders the batch', async () => {
+    await renderStudio();
+    const edit = modelContext.descriptors.get('set_site_identity')!;
+    const read = modelContext.descriptors.get('get_studio_state')!;
+
+    await act(async () => {
+      const [, , snapshot] = await Promise.all([
+        edit.execute({ site: 'https://example.com' }),
+        edit.execute({ name: 'Field notes' }),
+        read.execute({}),
+      ]);
+      expect(JSON.parse(snapshot.content[0].text).identity).toMatchObject({
+        site: 'https://example.com',
+        name: 'Field notes',
+      });
+    });
+
+    expect(container.querySelector<HTMLInputElement>('#studio-name')?.value).toBe('Field notes');
+    expect(container.querySelector<HTMLInputElement>('#studio-site')?.value).toBe('https://example.com');
+  });
+
   it('auto-opens Access policy for the latest agent access edit', async () => {
     await renderStudio();
 

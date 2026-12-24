@@ -213,7 +213,7 @@ function findModularLink(body: string, selfUrl: string | null): string | null {
     self = null;
   }
   for (const target of targets) {
-    let path = target;
+    let path: string;
     let absolute: string | null = null;
     try {
       const resolved = new URL(target, selfUrl ?? 'https://invalid.example/');
