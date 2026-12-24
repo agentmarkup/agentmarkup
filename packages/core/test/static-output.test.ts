@@ -42,6 +42,32 @@ describe('validateLlmsTxtLocalLinks', () => {
       { severity: 'warning', message: 'llms.txt links to a.html but no matching file exists in the directory' },
     ]);
   });
+
+  it.each(['<guide(1).md>', 'guide(1).md'])('reads parentheses in the destination %s', (target) => {
+    const content = `[Guide](${target})`;
+    expect(validateLlmsTxtLocalLinks(content, (path) => path === 'guide(1).md')).toEqual([]);
+    expect(validateLlmsTxtLocalLinks(content, () => false)).toEqual([
+      { severity: 'warning', message: 'llms.txt links to guide(1).md but no matching file exists in the directory' },
+    ]);
+  });
+
+  it('resolves a link with a title, including one with an unbalanced parenthesis', () => {
+    const asked: string[] = [];
+    validateLlmsTxtLocalLinks('[A](a.md "Title") [B](b.md "(open")', (path) => {
+      asked.push(path);
+      return true;
+    });
+    expect(asked).toEqual(['a.md', 'b.md']);
+  });
+
+  it('checks the second link when a title has an unmatched parenthesis inside parentheses', () => {
+    const asked: string[] = [];
+    validateLlmsTxtLocalLinks('([A](a.md "(open") and [B](missing.md))', (path) => {
+      asked.push(path);
+      return true;
+    });
+    expect(asked).toEqual(['a.md', 'missing.md']);
+  });
 });
 
 describe('validateRobotsTxtSyntax', () => {

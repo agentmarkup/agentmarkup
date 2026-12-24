@@ -493,3 +493,35 @@ describe('generateLlmsTxt', () => {
     expect(full).toContain('Installation instructions');
   });
 });
+
+describe('generateLlmsFullTxt with a literal % in a filename', () => {
+  it('inlines the mirror of the file', () => {
+    const full = generateLlmsFullTxt(
+      {
+        site: 'https://example.com',
+        name: 'Example',
+        llmsTxt: { sections: [{ title: 'Pages', entries: [{ title: 'Sale', url: '/100%25off' }] }] },
+        llmsFullTxt: { enabled: true },
+        markdownPages: { enabled: true },
+      },
+      { contentByUrl: { 'https://example.com/100%off.md': 'Everything is on sale.' } }
+    );
+    expect(full).toContain('Everything is on sale.');
+  });
+
+  it('inlines the mirror when the entry URL also has a query and a fragment', () => {
+    const full = generateLlmsFullTxt(
+      {
+        site: 'https://example.com',
+        name: 'Example',
+        llmsTxt: {
+          sections: [{ title: 'Pages', entries: [{ title: 'Sale', url: '/100%25off?from=nav#first' }] }],
+        },
+        llmsFullTxt: { enabled: true },
+        markdownPages: { enabled: true },
+      },
+      { contentByUrl: { 'https://example.com/100%off.md': 'Everything is on sale.' } }
+    );
+    expect(full).toContain('Everything is on sale.');
+  });
+});

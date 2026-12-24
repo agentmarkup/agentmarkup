@@ -20,6 +20,8 @@ The helpers are coexistence-friendly: `patchRobotsTxt()` leaves matching manual 
 
 When `markdownPages.enabled` is on, `generateLlmsTxt()` prefers same-site markdown mirror URLs for page entries by default so agents discover the cleaner fetch path first. This is usually most useful when the raw HTML is thin or noisy. Set `llmsTxt.preferMarkdownMirrors: false` to keep HTML URLs in `llms.txt`.
 
+Markdown mirrors render HTML tables as GFM pipe tables. A cell that spans several columns is followed by empty cells, and `rowspan` is not handled.
+
 `markdownPages.exclude` takes page paths that should not get a mirror, matched the same way as `pages[].path`. Use it for pages that exist but are not content an agent should fetch - a `404` page is the common case, since mirroring one publishes a URL that answers 200 with "not found" text and canonicalises to a URL that 404s. Excluded pages are skipped everywhere consistently: no `.md` file, no `text/markdown` alternate link, no canonical `Link` header, no markdown URL in `llms.txt`, and no "missing mirror" validation warning.
 
 ```ts

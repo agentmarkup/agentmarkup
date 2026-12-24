@@ -106,7 +106,13 @@ export function validateLlmsTxtLocalLinks(
   const missing = new Set<string>();
 
   for (const line of linesOutsideCode(content.split('\n'))) {
-    for (const match of line.matchAll(/\[(?:\\.|[^\]\\])*\]\(([^)]*)\)/g)) {
+    // A destination is `<...>` or a run without spaces that may hold one balanced
+    // level of parentheses, then an optional title. Parsing the title on its own
+    // keeps a parenthesis inside it from pairing with the link's closing one.
+    // The last alternative covers destinations with an unbalanced `(`.
+    for (const match of line.matchAll(
+      /\[(?:\\.|[^\]\\])*\]\((\s*(?:<[^<>]*>|(?:[^\s()]|\([^\s()]*\))*)(?:\s+(?:"[^"]*"|'[^']*'|\([^()]*\)))?\s*|[^)]*)\)/g
+    )) {
       // A destination is `<url with spaces>` or runs up to an optional "title".
       const [, bracketed, plain] =
         match[1].trim().match(/^(?:<([^>]*)>|(\S+))/) ?? [];

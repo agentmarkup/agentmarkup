@@ -281,11 +281,16 @@ function resolveLlmsFullContent(
   }
 
   const mirror = entry.markdownUrl ?? entry.url;
+  const withoutSuffix = mirror.split(/[?#]/, 1)[0];
   return (
     contentByUrl[mirror] ??
+    // A literal % in a filename is %25 in the entry URL but not in the mirror key.
+    contentByUrl[mirror.replaceAll('%25', '%')] ??
     contentByUrl[entry.url] ??
     contentByUrl[entry.canonicalUrl] ??
-    (entry.sameSite ? contentByUrl[mirror.split(/[?#]/, 1)[0]] : null) ??
+    (entry.sameSite
+      ? (contentByUrl[withoutSuffix] ?? contentByUrl[withoutSuffix.replaceAll('%25', '%')])
+      : null) ??
     null
   );
 }

@@ -32,9 +32,17 @@ interface HeadMetadata {
 }
 
 const PRE_BLOCK_RE = /<pre\b[^>]*>([\s\S]*?)<\/pre>/gi;
-// Comments are matched so that tags inside them are ignored.
-const TABLE_TOKEN_SOURCE =
-  '<!--(?:[\\s\\S]*?-->|[\\s\\S]*$)|<(\\/?)(table|thead|tbody|tfoot|tr|th|td|caption)(?=[\\s/>])([^>]*)>';
+const TABLE_TAG_START = 'table|thead|tbody|tfoot|tr|th|td|caption)(?=[\\s/>])';
+// A `>` inside a quoted attribute value does not end the tag. The alternatives
+// start with different characters, so the repetition cannot backtrack badly.
+const QUOTED_ATTRIBUTES = `(?:=\\s*"[^"]*"|=\\s*'[^']*'|=(?!\\s*["'])|[^>"'=])*`;
+// Comments are matched so that tags inside them are ignored. A tag with a stray
+// quote falls through to the last alternative and ends at the first `>`.
+const TABLE_TOKEN_SOURCE = [
+  '<!--(?:[\\s\\S]*?-->|[\\s\\S]*$)',
+  `<(?<slash>\\/?)(?<name>${TABLE_TAG_START}(?<attributes>${QUOTED_ATTRIBUTES})>`,
+  `<(?<looseSlash>\\/?)(?<looseName>${TABLE_TAG_START}(?<looseAttributes>[^>]*)>`,
+].join('|');
 // Bounds recursion depth and row padding on pathological input.
 const MAX_TABLE_DEPTH = 32;
 const MAX_TABLE_COLUMNS = 100;
@@ -326,7 +334,11 @@ function extractTables(html: string): TableContent {
   };
 
   for (const match of html.matchAll(tokens)) {
-    const [raw, slash, name, attributes] = match;
+    const [raw] = match;
+    const groups = match.groups ?? {};
+    const name = groups.name ?? groups.looseName;
+    const slash = groups.slash ?? groups.looseSlash;
+    const attributes = groups.attributes ?? groups.looseAttributes;
     append(html.slice(last, match.index));
     last = match.index + raw.length;
 
@@ -420,7 +432,7 @@ function renderTableCell(content: TableContent, preBlocks: string[]): string {
     }
   );
 
-  return renderInline(html).replace(/\s+/g, ' ').trim().replace(/\|/g, '\\|');
+  return renderInline(html).replace(/\s+/g, ' ').trim();
 }
 
 function renderTable(table: TableNode, tables: string[], preBlocks: string[]): string {
@@ -448,7 +460,7 @@ function renderTable(table: TableNode, tables: string[], preBlocks: string[]): s
     .map((row) => {
       const cells: string[] = [];
       for (const cell of row.cells) {
-        cells.push(renderTableCell(cell.content, preBlocks));
+        cells.push(renderTableCell(cell.content, preBlocks).replace(/\|/g, '\\|'));
         for (let i = 1; i < cell.span; i += 1) cells.push('');
       }
       return cells;
@@ -464,6 +476,10 @@ function renderTable(table: TableNode, tables: string[], preBlocks: string[]): s
   );
   const lines = rendered.map((cells) => {
     while (cells.length < width) cells.push('');
+    // Cells past the column cap are merged into the last column, not dropped.
+    if (cells.length > width) {
+      cells.push(cells.splice(width - 1).filter(Boolean).join(' '));
+    }
     return `| ${cells.join(' | ')} |`;
   });
   lines.splice(1, 0, `|${' --- |'.repeat(width)}`);

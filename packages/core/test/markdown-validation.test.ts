@@ -26,6 +26,17 @@ describe('markdown validation helpers', () => {
     expect(validateLlmsTxtMarkdownCoverage(sections, new Set(['https://example.com/start.md']))).toEqual([]);
   });
 
+  it('matches a %25 entry URL to the mirror of a filename with a literal %', () => {
+    const sections = resolveLlmsTxtSections({
+      site: 'https://example.com',
+      name: 'Example',
+      llmsTxt: { sections: [{ title: 'Pages', entries: [{ title: 'Sale', url: '/100%25off.html' }] }] },
+      markdownPages: { enabled: true },
+    });
+    expect(validateLlmsTxtMarkdownCoverage(sections, new Set(['https://example.com/100%off.md']))).toEqual([]);
+    expect(validateLlmsTxtMarkdownCoverage(sections, new Set())).toHaveLength(1);
+  });
+
   it('warns when a markdown mirror is too thin', () => {
     const results = validateMarkdownContent(
       ['# Guide', '', '> Summary', '', 'Source: https://example.com/guide/', '', 'Tiny.'].join('\n'),

@@ -436,4 +436,48 @@ describe('generatePageMarkdown tables', () => {
     );
     expect(convert(`<ul><li>${example}</li></ul>`)).toBe(lines(...exampleMarkdown));
   });
+
+  const columnCounts = (markdown: string) =>
+    markdown
+      .split('\n')
+      .filter((line) => line.startsWith('|'))
+      .map((line) => line.split(/(?<!\\)\|/).length - 2);
+
+  it('merges cells past the column cap into the last column', () => {
+    const cells = Array.from({ length: 103 }, (_, i) => `<td>c${i}</td>`).join('');
+    const markdown = convert(`<table><tr><th>a</th></tr><tr>${cells}</tr></table>`);
+    expect(columnCounts(markdown)).toEqual([100, 100, 100]);
+    expect(markdown).toContain('| c99 c100 c101 c102 |');
+  });
+
+  it('keeps a header cell that follows a full-width colspan', () => {
+    const markdown = convert(
+      '<table><tr><th colspan="100">wide</th><th>extra</th></tr><tr><td>1</td><td>2</td></tr></table>'
+    );
+    expect(columnCounts(markdown)).toEqual([100, 100, 100]);
+    expect(markdown).toContain('| extra |');
+  });
+
+  it.each(['"x > y"', "'x > y'"])('does not end a cell tag at > inside %s', (value) => {
+    const markdown = convert(
+      `<table><tr><th title=${value}>Head</th><th>b</th></tr>` +
+        `<tr><td title = ${value} colspan="2">Value</td></tr></table>`
+    );
+    expect(markdown).toBe(lines('| Head | b |', '| --- | --- |', '| Value |  |'));
+  });
+
+  it.each(['title="x', "data-a=1'"])('still reads a tag with the stray quote in %s', (attribute) => {
+    const markdown = convert(
+      `<table><tr><th>a</th><th>b</th></tr><tr><td ${attribute}>1</td><td>2</td></tr></table>`
+    );
+    expect(markdown).toBe(lines('| a | b |', '| --- | --- |', '| 1 | 2 |'));
+  });
+
+  it('escapes pipes in cells but not in the caption', () => {
+    const markdown = convert(
+      '<table><caption>A | B</caption><tr><th>c | d</th><th>e</th></tr></table>'
+    );
+    expect(markdown).toBe(lines('A | B', '', '| c \\| d | e |', '| --- | --- |'));
+  });
 });
+

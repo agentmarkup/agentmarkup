@@ -74,7 +74,12 @@ export function validateLlmsTxtMarkdownCoverage(
     for (const entry of section.entries) {
       const requiredMarkdownUrl = getRequiredMarkdownUrl(entry);
 
-      if (!requiredMarkdownUrl || availableMarkdownUrls.has(requiredMarkdownUrl)) {
+      // An entry URL writes a literal % in a filename as %25; the mirror key keeps %.
+      if (
+        !requiredMarkdownUrl ||
+        availableMarkdownUrls.has(requiredMarkdownUrl) ||
+        availableMarkdownUrls.has(requiredMarkdownUrl.replaceAll('%25', '%'))
+      ) {
         continue;
       }
 
