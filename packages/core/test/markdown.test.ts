@@ -5,6 +5,7 @@ import {
   resolveMarkdownCanonicalUrl,
 } from '../src/generators/markdown.js';
 import { isMarkdownPageExcluded } from '../src/html.js';
+import { validateMarkdownContent } from '../src/validation/markdown.js';
 
 describe('generatePageMarkdown', () => {
   it('keeps literal token names and fences nested Markdown examples safely', () => {
@@ -335,3 +336,104 @@ describe('isMarkdownPageExcluded', () => {
     expect(isMarkdownPageExcluded('/404', [])).toBe(false);
   });
 })
+
+describe('generatePageMarkdown tables', () => {
+  const convert = (html: string) => generatePageMarkdown({ html: `<main>${html}</main>` });
+  const lines = (...rows: string[]) => `${rows.join('\n')}\n`;
+
+  const example =
+    '<table><tr><th>Tour or rental</th><th>Price per person</th></tr>' +
+    '<tr><td>Sunrise Bay Loop</td><td>45 EUR</td></tr>' +
+    '<tr><td>Seal Rock Half Day</td><td>85 EUR</td></tr></table>';
+  const exampleMarkdown = [
+    '| Tour or rental | Price per person |',
+    '| --- | --- |',
+    '| Sunrise Bay Loop | 45 EUR |',
+    '| Seal Rock Half Day | 85 EUR |',
+  ];
+
+  it('renders a pipe table with blank lines around it', () => {
+    expect(convert(`<p>Before</p>${example}<p>After</p>`)).toBe(
+      lines('Before', '', ...exampleMarkdown, '', 'After')
+    );
+  });
+
+  it('passes markdown validation', () => {
+    expect(validateMarkdownContent(convert(example))).toEqual([]);
+  });
+
+  it('takes the header from thead, orders tfoot last and emits the caption first', () => {
+    expect(
+      convert(
+        '<table class="x">\n <caption> Prices </caption>\n <tfoot><tr><td>Total</td></tr></tfoot>\n' +
+          ' <thead>\n <tr data-a="1"><td>Item</td></tr>\n </thead>\n <tbody >\n <tr><td >One</td ></tr>\n </tbody>\n</table >'
+      )
+    ).toBe(lines('Prices', '', '| Item |', '| --- |', '| One |', '| Total |'));
+  });
+
+  it('uses the first row as the header when there are no header cells', () => {
+    expect(convert('<table><tr><td>a</td><td>b</td></tr><tr><td>c</td><td>d</td></tr></table>')).toBe(
+      lines('| a | b |', '| --- | --- |', '| c | d |')
+    );
+  });
+
+  it('pads short rows and colspan cells', () => {
+    expect(
+      convert(
+        '<table><tr><th>a</th><th>b</th><th>c</th></tr><tr><td>1</td></tr>' +
+          '<tr><td colspan="2">wide</td><td>3</td></tr></table>'
+      )
+    ).toBe(lines('| a | b | c |', '| --- | --- | --- |', '| 1 |  |  |', '| wide |  | 3 |'));
+  });
+
+  it('keeps inline markup on one line and escapes pipes', () => {
+    expect(
+      convert(
+        '<table><tr><th>Name</th><th>Notes</th></tr>\n<tr><td><a href="/a">Link</a> <strong>bold</strong> <em>it</em></td>' +
+          '<td><p>x | y<br>next\nline</p><code>a|b</code> &lt;T&gt;</td></tr></table>'
+      )
+    ).toBe(
+      lines(
+        '| Name | Notes |',
+        '| --- | --- |',
+        '| [Link](/a) **bold** *it* | x \\| y next line `a\\|b` <T> |'
+      )
+    );
+  });
+
+  it('accepts omitted closing tags', () => {
+    expect(convert('<table><tr><th>a<th>b<tr><td>1<td>2</table>')).toBe(
+      lines('| a | b |', '| --- | --- |', '| 1 | 2 |')
+    );
+  });
+
+  it('flattens nested tables into the cell', () => {
+    expect(
+      convert(
+        '<table><tr><th>a</th><th>b</th></tr><tr><td>out <table><tr><td>in</td><td>ner</td></tr></table></td><td>2</td></tr></table>'
+      )
+    ).toBe(lines('| a | b |', '| --- | --- |', '| out in ner | 2 |'));
+  });
+
+  it('unwraps single-cell layout tables, including around a data table', () => {
+    expect(convert('<table><tr><td><h2>Title</h2><p>Body text</p></td></tr></table>')).toBe(
+      lines('## Title', '', 'Body text')
+    );
+    expect(convert(`<table><tr><td>${example}</td></tr></table>`)).toBe(lines(...exampleMarkdown));
+  });
+
+  it('leaves tables inside pre blocks untouched', () => {
+    const code = '<table><tr><td>a</td><td>b</td></tr></table>';
+    expect(convert(`<pre>${code.replace(/</g, '&lt;').replace(/>/g, '&gt;')}</pre>`)).toBe(
+      lines('```', code, '```')
+    );
+    expect(convert('<pre><table><tr><td>a</td><td>b</td></tr></table></pre>')).not.toContain('|');
+  });
+
+  it('keeps the table intact inside blockquotes and list items', () => {
+    expect(convert(`<blockquote>${example}</blockquote>`)).toBe(
+      lines(...exampleMarkdown.map((line) => `> ${line}`))
+    );
+    expect(convert(`<ul><li>${example}</li></ul>`)).toBe(lines(...exampleMarkdown));
+  });
+});

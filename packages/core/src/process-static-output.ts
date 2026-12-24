@@ -1,8 +1,19 @@
-import { existsSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join, relative } from 'node:path';
 import { hasMatchingContentSignalHeaders } from './generators/headers.js';
 import { unmatchedCrawlerRules } from './generators/robots-txt.js';
+import {
+  collapseWhitespace,
+  elementInnerHtml,
+  extractHead,
+  findMetaContent,
+  headingSequence,
+  textOfFragment,
+  tokenizeTags,
+} from './score/html-lite.js';
+import { validateLlmsTxtLocalLinks } from './validation/llms-txt.js';
+import { validateRobotsTxtSyntax } from './validation/robots.js';
 import {
   A2A_AGENT_CARD_FILE_NAME,
   buildAbsoluteMarkdownUrl,
@@ -110,21 +121,148 @@ export async function processStaticOutput(
       ? await runCheck(config, outDir, htmlFiles)
       : await runGenerate(config, options, htmlFiles);
 
-  const errorCount = base.validationResults.filter(
-    (result) => result.severity === 'error'
-  ).length;
-  const warningCount = base.validationResults.filter(
-    (result) => result.severity === 'warning'
-  ).length;
-
   return {
     mode: options.mode,
     outDir,
     htmlFilesProcessed: htmlFiles.length,
     ...base,
-    errorCount,
-    warningCount,
+    ...countFindings(base.validationResults),
   };
+}
+
+function countFindings(results: ValidationResult[]) {
+  const errorCount = results.filter((result) => result.severity === 'error').length;
+  return { errorCount, warningCount: results.length - errorCount };
+}
+
+/**
+ * Validate the machine-readable files already in a directory when there is no
+ * agentmarkup config. Nothing is expected to exist, so an absent file is never a
+ * finding (`llmsTxtStatus` is `none`). The site origin is unknown, so absolute URLs
+ * are not resolved. Read-only.
+ */
+export async function checkStaticOutputWithoutConfig(
+  outDir: string
+): Promise<ProcessStaticOutputResult> {
+  const htmlFiles = await findHtmlFiles(outDir);
+  const validationResults: ValidationResult[] = [];
+  let jsonLdPages = 0;
+  let markdownPages = 0;
+
+  for (const htmlFile of htmlFiles) {
+    const relativeHtmlPath = relative(outDir, htmlFile).replace(/\\/g, '/');
+    const pagePath = normalizePagePath(`/${relativeHtmlPath}`);
+    const html = await readFile(htmlFile, 'utf8');
+
+    validationResults.push(...validateExistingJsonLd(html, pagePath));
+    if (hasExistingJsonLdScripts(html)) jsonLdPages += 1;
+    if (isFrameworkFallback(relativeHtmlPath, html)) continue;
+    validationResults.push(...validateHtmlContent(html, pagePath));
+
+    // guide/index.html is mirrored by guide.md here, but by hand often by guide/index.md.
+    const mirrors = new Set([
+      markdownFileNameFromHtmlFile(relativeHtmlPath),
+      relativeHtmlPath.replace(/\.html$/, '.md'),
+    ]);
+    for (const mirror of mirrors) {
+      const markdown = await readTextFileIfExists(join(outDir, mirror));
+      if (markdown === null) continue;
+      markdownPages += 1;
+      validationResults.push(...validateMarkdownContent(markdown, pagePath));
+    }
+  }
+
+  const llmsTxt = await readTextFileIfExists(join(outDir, 'llms.txt'));
+  if (llmsTxt !== null) {
+    validationResults.push(
+      ...validateLlmsTxt(llmsTxt),
+      ...validateLlmsTxtLocalLinks(llmsTxt, (path) => servesFile(outDir, path))
+    );
+  }
+
+  const robotsTxt = await readTextFileIfExists(join(outDir, 'robots.txt'));
+  if (robotsTxt !== null) {
+    validationResults.push(...validateRobotsTxtSyntax(robotsTxt));
+  }
+
+  return {
+    mode: 'check',
+    outDir,
+    htmlFilesProcessed: htmlFiles.length,
+    agentCardStatus: 'none',
+    llmsTxtEntries: 0,
+    llmsTxtSections: 0,
+    llmsTxtStatus: llmsTxt === null ? 'none' : 'preserved',
+    llmsFullTxtEntries: 0,
+    llmsFullTxtStatus: 'none',
+    jsonLdPages,
+    markdownPages,
+    markdownPagesStatus: markdownPages > 0 ? 'preserved' : 'none',
+    markdownCanonicalHeadersCount: 0,
+    markdownCanonicalHeadersStatus: 'none',
+    crawlersConfigured: 0,
+    robotsTxtStatus: robotsTxt === null ? 'none' : 'preserved',
+    contentSignalHeadersStatus: 'none',
+    validationResults,
+    ...countFindings(validationResults),
+  };
+}
+
+/** Static hosts answer `about` from about, about.html or about/index.html. */
+function servesFile(outDir: string, path: string): boolean {
+  const candidates = [
+    path,
+    `${path.replace(/\/$/, '')}.html`,
+    `${path}/index.html`,
+  ];
+  return candidates.some((candidate) => {
+    try {
+      // Rooting before the join keeps an encoded `..%2F` inside the directory.
+      return statSync(join(outDir, join('/', candidate))).isFile();
+    } catch {
+      return false;
+    }
+  });
+}
+
+export interface StaticPage {
+  /** Slash-separated path relative to the directory, such as `docs/index.html`. */
+  file: string;
+  /** Normalized page path, such as `/docs`. */
+  pagePath: string;
+  /** `<title>`, else the first non-empty `<h1>`. */
+  title: string | null;
+  description: string | null;
+  /** `og:site_name`. */
+  siteName: string | null;
+}
+
+/** Pages the processor would handle, sorted by file, without framework fallback files. */
+export async function listStaticPages(outDir: string): Promise<StaticPage[]> {
+  const pages: StaticPage[] = [];
+
+  for (const htmlFile of await findHtmlFiles(outDir)) {
+    const file = relative(outDir, htmlFile).replace(/\\/g, '/');
+    const html = await readFile(htmlFile, 'utf8');
+    if (isFrameworkFallback(file, html)) continue;
+
+    const head = extractHead(html);
+    const tokens = tokenizeTags(head);
+    const titleIndex = tokens.findIndex((token) => token.name === 'title' && !token.closing);
+    const title =
+      titleIndex === -1 ? '' : textOfFragment(elementInnerHtml(head, tokens, titleIndex));
+    const heading = headingSequence(html).find(({ level, text }) => level === 1 && text);
+
+    pages.push({
+      file,
+      pagePath: normalizePagePath(`/${file}`),
+      title: title || heading?.text || null,
+      description: collapseWhitespace(findMetaContent(head, 'description', 'name') ?? '') || null,
+      siteName: collapseWhitespace(findMetaContent(head, 'og:site_name', 'property') ?? '') || null,
+    });
+  }
+
+  return pages;
 }
 
 type GenerateResult = Omit<
@@ -670,7 +808,11 @@ async function findHtmlFiles(rootDir: string): Promise<string[]> {
 }
 
 /** Only root fallback files with framework markup are exempt from page coverage. */
-function isFrameworkFallback(file: string, html: string, config: AgentMarkupConfig): boolean {
+function isFrameworkFallback(
+  file: string,
+  html: string,
+  config?: Pick<AgentMarkupConfig, 'pages'>
+): boolean {
   const next =
     (file === '404.html' || file === '500.html' || file === '_not-found.html') &&
     /\ssrc=["'][^"'<>]*\/_next\/static\//.test(html);
@@ -678,7 +820,7 @@ function isFrameworkFallback(file: string, html: string, config: AgentMarkupConf
     (file === '200.html' || file === '404.html') &&
     /\sid=["']__NUXT_DATA__["']/.test(html) &&
     /\sdata-ssr=["']false["']/.test(html);
-  return (next || nuxt) && !config.pages?.some((page) => matchesPage(`/${file}`, page.path));
+  return (next || nuxt) && !config?.pages?.some((page) => matchesPage(`/${file}`, page.path));
 }
 
 function buildCanonicalUrl(siteUrl: string, pagePath: string): string {

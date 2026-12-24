@@ -7,6 +7,24 @@ export interface PageMarkdownOptions {
   siteUrl?: string;
 }
 
+type TableContent = Array<string | TableNode>;
+
+interface TableCell {
+  content: TableContent;
+  span: number;
+}
+
+interface TableRow {
+  section: 'thead' | 'tbody' | 'tfoot';
+  cells: TableCell[];
+}
+
+interface TableNode {
+  caption: TableContent;
+  stray: TableContent;
+  rows: TableRow[];
+}
+
 interface HeadMetadata {
   title: string | null;
   description: string | null;
@@ -14,6 +32,12 @@ interface HeadMetadata {
 }
 
 const PRE_BLOCK_RE = /<pre\b[^>]*>([\s\S]*?)<\/pre>/gi;
+// Comments are matched so that tags inside them are ignored.
+const TABLE_TOKEN_SOURCE =
+  '<!--(?:[\\s\\S]*?-->|[\\s\\S]*$)|<(\\/?)(table|thead|tbody|tfoot|tr|th|td|caption)(?=[\\s/>])([^>]*)>';
+// Bounds recursion depth and row padding on pathological input.
+const MAX_TABLE_DEPTH = 32;
+const MAX_TABLE_COLUMNS = 100;
 const TAGS_TO_REMOVE_RE =
   /<(script|style|template|svg|canvas|iframe|form|button)\b[^>]*>[\s\S]*?<\/\1>/gi;
 const LAYOUT_TAGS_RE = /<(nav|header|footer|aside)\b[^>]*>[\s\S]*?<\/\1>/gi;
@@ -222,6 +246,11 @@ function htmlFragmentToMarkdown(html: string): string {
     return `\n\n${token}\n\n`;
   });
 
+  const tables: string[] = [];
+  working = extractTables(working)
+    .map((part) => (typeof part === 'string' ? part : renderTable(part, tables, preBlocks)))
+    .join('');
+
   working = working
     .replace(/<(section|article|main|div|figure|header|nav|aside|footer)\b[^>]*>/gi, '\n\n')
     .replace(/<\/(section|article|main|div|figure|header|nav|aside|footer)>/gi, '\n\n')
@@ -263,11 +292,183 @@ function htmlFragmentToMarkdown(html: string): string {
 
   working = stripResidualTagsPreservingMarkdown(working);
 
-  // Restore code after prose whitespace normalization. Replacement callbacks
+  // Restore tables and code after prose whitespace normalization. Replacement callbacks
   // keep dollar sequences such as $& and $$ literal in the source.
   return working
+    .replace(
+      /^((?:> )*)(?:- )?@@AGENTMARKUP_TABLE_(\d+)@@$/gm,
+      (token, quote: string, index) =>
+        tables[Number(index)]?.replace(/^/gm, quote) ?? token
+    )
+    .replace(
+      /@@AGENTMARKUP_TABLE_(\d+)@@/g,
+      (token, index) => (tables[Number(index)] ? `\n\n${tables[Number(index)]}\n\n` : token)
+    )
     .replace(/@@AGENTMARKUP_PRE_(\d+)@@/g, (token, index) => preBlocks[index] ?? token)
     .replaceAll('@@AGENTMARKUP_LITERAL_', '@@AGENTMARKUP_');
+}
+
+// One pass over the table tags. Text outside tables is returned unchanged.
+function extractTables(html: string): TableContent {
+  const tokens = new RegExp(TABLE_TOKEN_SOURCE, 'gi');
+  const root: TableContent = [];
+  const stack: Array<{
+    node: TableNode;
+    section: TableRow['section'];
+    row: TableRow | null;
+    target: TableContent;
+  }> = [];
+  let ignoredDepth = 0;
+  let last = 0;
+
+  const append = (part: string | TableNode) => {
+    (stack[stack.length - 1]?.target ?? root).push(part);
+  };
+
+  for (const match of html.matchAll(tokens)) {
+    const [raw, slash, name, attributes] = match;
+    append(html.slice(last, match.index));
+    last = match.index + raw.length;
+
+    if (!name) continue;
+
+    const tag = name.toLowerCase();
+    const closing = slash === '/';
+    const frame = stack[stack.length - 1];
+
+    if (tag === 'table') {
+      if (!closing) {
+        if (stack.length >= MAX_TABLE_DEPTH) {
+          ignoredDepth += 1;
+          append(' ');
+          continue;
+        }
+        const node: TableNode = { caption: [], stray: [], rows: [] };
+        append(node);
+        stack.push({ node, section: 'tbody', row: null, target: node.stray });
+      } else if (ignoredDepth > 0) {
+        ignoredDepth -= 1;
+        append(' ');
+      } else if (frame) {
+        stack.pop();
+      } else {
+        append(raw);
+      }
+      continue;
+    }
+
+    if (!frame) {
+      append(raw);
+    } else if (ignoredDepth > 0) {
+      append(' ');
+    } else if (tag === 'caption') {
+      frame.target = closing ? frame.node.stray : frame.node.caption;
+    } else if (tag === 'td' || tag === 'th') {
+      if (closing) {
+        frame.target = frame.node.stray;
+        continue;
+      }
+      if (!frame.row) {
+        frame.row = { section: frame.section, cells: [] };
+        frame.node.rows.push(frame.row);
+      }
+      const span = Number(/\bcolspan\s*=\s*['"]?\s*(\d+)/i.exec(attributes)?.[1] ?? 1);
+      const cell: TableCell = {
+        content: [],
+        span: Math.min(Math.max(span, 1), MAX_TABLE_COLUMNS),
+      };
+      frame.row.cells.push(cell);
+      frame.target = cell.content;
+    } else {
+      // A row or section boundary also ends any unclosed cell or row.
+      frame.row = null;
+      frame.target = frame.node.stray;
+      if (tag === 'tr') {
+        if (!closing) {
+          frame.row = { section: frame.section, cells: [] };
+          frame.node.rows.push(frame.row);
+        }
+      } else {
+        frame.section = closing ? 'tbody' : (tag as TableRow['section']);
+      }
+    }
+  }
+
+  append(html.slice(last));
+  return root;
+}
+
+function flattenTableContent(content: TableContent): string {
+  return content
+    .map((part) => {
+      if (typeof part === 'string') return part;
+      const cells = part.rows.flatMap((row) => row.cells.map((cell) => cell.content));
+      return ` ${[part.stray, part.caption, ...cells].map(flattenTableContent).join(' ')} `;
+    })
+    .join('');
+}
+
+function renderTableCell(content: TableContent, preBlocks: string[]): string {
+  // A fenced block cannot live in a table row, so it becomes inline code.
+  const html = flattenTableContent(content).replace(
+    /@@AGENTMARKUP_PRE_(\d+)@@/g,
+    (token, index) => {
+      const code = preBlocks[Number(index)]?.split('\n').slice(1, -1).join(' ');
+      if (!code) return token;
+      const escaped = code.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      return ` <code>${escaped}</code> `;
+    }
+  );
+
+  return renderInline(html).replace(/\s+/g, ' ').trim().replace(/\|/g, '\\|');
+}
+
+function renderTable(table: TableNode, tables: string[], preBlocks: string[]): string {
+  const stray = flattenTableContent(table.stray);
+  const before = stripTags(stray).trim() ? `\n\n${stray}\n\n` : '';
+  const captionText = renderTableCell(table.caption, preBlocks);
+  const rows = table.rows.filter((row) => row.cells.length > 0);
+  const store = (block: string) => {
+    tables.push(block);
+    return `\n\n@@AGENTMARKUP_TABLE_${tables.length - 1}@@\n\n`;
+  };
+  const caption = captionText ? store(captionText) : '';
+
+  // A single cell is page layout: keep its content as ordinary blocks.
+  if (rows.length === 1 && rows[0].cells.length === 1) {
+    const content = rows[0].cells[0].content
+      .map((part) => (typeof part === 'string' ? part : renderTable(part, tables, preBlocks)))
+      .join('');
+    return `${before}${caption}\n\n${content}\n\n`;
+  }
+
+  const rank = { thead: 0, tbody: 1, tfoot: 2 };
+  const rendered = rows
+    .sort((a, b) => rank[a.section] - rank[b.section])
+    .map((row) => {
+      const cells: string[] = [];
+      for (const cell of row.cells) {
+        cells.push(renderTableCell(cell.content, preBlocks));
+        for (let i = 1; i < cell.span; i += 1) cells.push('');
+      }
+      return cells;
+    });
+
+  if (!rendered.some((cells) => cells.some(Boolean))) {
+    return `${before}${caption}`;
+  }
+
+  const width = Math.min(
+    rendered.reduce((max, cells) => Math.max(max, cells.length), 0),
+    MAX_TABLE_COLUMNS
+  );
+  const lines = rendered.map((cells) => {
+    while (cells.length < width) cells.push('');
+    return `| ${cells.join(' | ')} |`;
+  });
+  lines.splice(1, 0, `|${' --- |'.repeat(width)}`);
+
+  return `${before}${caption}${store(lines.join('\n'))}`;
 }
 
 function renderInline(html: string): string {

@@ -24,22 +24,8 @@ export function validateLlmsTxt(content: string): ValidationResult[] {
   // would flag prose (for example `llmsTxt.whenToUse` guidance) that is not a
   // link list at all.
   let inLinkSection = false;
-  let fence = '';
 
-  for (const rawLine of lines) {
-    // Expanded manifests can embed code examples that look like link lists.
-    // A closing fence must use the same marker and be at least as long.
-    const marker = rawLine.match(/^ {0,3}(`{3,}|~{3,})/)?.[1];
-    if (fence) {
-      if (marker?.startsWith(fence) && rawLine.trim() === marker) fence = '';
-      continue;
-    }
-    if (marker) {
-      fence = marker;
-      continue;
-    }
-    // Keep a nonempty label for links such as [`package`](url).
-    const line = rawLine.replace(/`[^`]+`/g, 'code');
+  for (const line of linesOutsideCode(lines)) {
     if (line.startsWith('## ')) {
       inLinkSection = true;
     }
@@ -105,4 +91,65 @@ export function validateLlmsTxt(content: string): ValidationResult[] {
   }
 
   return results;
+}
+
+/**
+ * Report relative links (`about.html`, `./about.md`, `/about.html`) whose target is
+ * absent. Links with a scheme or host are skipped, because the site origin is unknown.
+ * `exists` receives a decoded, slash-separated path relative to the site root, with
+ * '' for the root itself and a trailing slash kept for directory links.
+ */
+export function validateLlmsTxtLocalLinks(
+  content: string,
+  exists: (path: string) => boolean
+): ValidationResult[] {
+  const missing = new Set<string>();
+
+  for (const line of linesOutsideCode(content.split('\n'))) {
+    for (const match of line.matchAll(/\[(?:\\.|[^\]\\])*\]\(([^)]*)\)/g)) {
+      // A destination is `<url with spaces>` or runs up to an optional "title".
+      const [, bracketed, plain] =
+        match[1].trim().match(/^(?:<([^>]*)>|(\S+))/) ?? [];
+      const href = bracketed ?? plain;
+      if (!href || /^(?:[a-z][a-z0-9+.-]*:|\/\/|[?#])/i.test(href)) {
+        continue;
+      }
+      if (!exists(localPath(href))) {
+        missing.add(href);
+      }
+    }
+  }
+
+  return [...missing].map((href) => ({
+    severity: 'warning',
+    message: `llms.txt links to ${href} but no matching file exists in the directory`,
+  }));
+}
+
+/** Resolve like a browser would from /llms.txt: `..` never climbs above the root. */
+function localPath(href: string): string {
+  try {
+    return decodeURIComponent(new URL(href, 'https://site.invalid/').pathname).slice(1);
+  } catch {
+    return href;
+  }
+}
+
+function* linesOutsideCode(lines: string[]): Generator<string> {
+  let fence = '';
+  for (const rawLine of lines) {
+    // Expanded manifests can embed code examples that look like link lists.
+    // A closing fence must use the same marker and be at least as long.
+    const marker = rawLine.match(/^ {0,3}(`{3,}|~{3,})/)?.[1];
+    if (fence) {
+      if (marker?.startsWith(fence) && rawLine.trim() === marker) fence = '';
+      continue;
+    }
+    if (marker) {
+      fence = marker;
+      continue;
+    }
+    // Keep a nonempty label for links such as [`package`](url).
+    yield rawLine.replace(/`[^`]+`/g, 'code');
+  }
 }

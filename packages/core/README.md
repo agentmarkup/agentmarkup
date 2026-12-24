@@ -131,6 +131,15 @@ const result = await processStaticOutput(
 
 Use `dry-run` to preview generation without writing. Both generation modes can read an optional `publicDir` for curated assets missing from `outDir`. The `check` mode inspects only the files in `outDir` and never writes. All three return `validationResults`, `errorCount` and `warningCount`.
 
+Two more helpers on the same entry work without a config. `checkStaticOutputWithoutConfig(outDir)` validates the machine-readable files already in a directory and returns the same result shape. It never writes, and an absent file is not a finding. `listStaticPages(outDir)` returns each page's `file`, `pagePath`, `title`, `description` and `siteName`, sorted by file, without framework fallback files.
+
+```ts
+import { checkStaticOutputWithoutConfig, listStaticPages } from '@agentmarkup/core/node';
+
+const report = await checkStaticOutputWithoutConfig('site');
+const pages = await listStaticPages('site');
+```
+
 The processor leaves [recognized Next.js and Nuxt fallback files](https://github.com/agentmarkup/agentmarkup/blob/main/packages/cli/README.md#commands) at the output root unchanged and still validates any existing JSON-LD. To apply normal page processing to a fallback, list its path in `pages`.
 
 For the example above, a built `guide/index.html` produces `guide.md` and a public link to `/docs/guide.md`. For a custom pipeline, use `getSiteBasePath(site)` with `generateLlmsTxtDiscoveryLink(basePath)` and `generateMarkdownAlternateLink(pagePath, basePath)`. Use `buildAbsoluteMarkdownUrl(site, pagePath)` as the key in `generateLlmsFullTxt`'s `contentByUrl` map. Query strings and fragments stay on links and do not change the file lookup.

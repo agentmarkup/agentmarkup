@@ -6,7 +6,10 @@
 // main entry into client bundles, which must not pull in `node:fs`.
 export {
   processStaticOutput,
+  checkStaticOutputWithoutConfig,
+  listStaticPages,
   type ProcessMode,
   type ProcessStaticOutputOptions,
   type ProcessStaticOutputResult,
+  type StaticPage,
 } from './process-static-output.js';
