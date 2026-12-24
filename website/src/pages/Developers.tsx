@@ -46,6 +46,7 @@ function Developers() {
           <p>
             Setup guides live in the{' '}
             <a href="/learn/">Learning Center</a>:{' '}
+            <a href="/docs/install/">installation by framework</a>,{' '}
             <a href="/docs/llms-txt/">llms.txt</a>,{' '}
             <a href="/docs/json-ld/">JSON-LD</a>,{' '}
             <a href="/docs/ai-crawlers/">AI crawlers</a> and{' '}

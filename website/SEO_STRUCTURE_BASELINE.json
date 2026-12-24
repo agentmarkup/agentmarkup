@@ -237,9 +237,57 @@
       "/checker/",
       "/docs/ai-crawlers/",
       "/docs/audit/",
+      "/docs/install/",
       "/docs/json-ld/",
       "/docs/llms-txt/",
       "/security-scan/"
+    ],
+    "prerendered": true,
+    "rawH1Count": 1
+  },
+  {
+    "route": "/docs/install/",
+    "title": "Install agentmarkup by framework - agentmarkup",
+    "description": "Install agentmarkup in Vite, Astro, Next.js, Nuxt, any built static site or a plain HTML folder. Each setup has the command, smallest config, output path and check.",
+    "canonical": "https://agentmarkup.dev/docs/install/",
+    "robots": "index,follow,max-image-preview:large,max-snippet:-1",
+    "h1": [
+      "Install agentmarkup by framework"
+    ],
+    "h2": [
+      "Choose your setup",
+      "The shared config",
+      "Vite",
+      "Astro",
+      "Next.js",
+      "Nuxt",
+      "CLI for any built static output",
+      "Static folder with no package.json",
+      "Core for custom pipelines",
+      "After you deploy",
+      "Frequently asked questions"
+    ],
+    "sectionIds": [],
+    "schemaTypes": [
+      "Answer",
+      "ContactPoint",
+      "FAQPage",
+      "Organization",
+      "PostalAddress",
+      "Question",
+      "WebPage",
+      "WebSite"
+    ],
+    "internalLinks": [
+      "/blog/agentmarkup-cli-any-static-site/",
+      "/blog/markdown-mirrors/",
+      "/blog/nextjs-llms-txt-json-ld/",
+      "/blog/nuxt-llms-txt-json-ld/",
+      "/checker/",
+      "/docs/ai-crawlers/",
+      "/docs/audit/",
+      "/docs/json-ld/",
+      "/docs/llms-txt/"
     ],
     "prerendered": true,
     "rawH1Count": 1
@@ -352,6 +400,7 @@
     ],
     "internalLinks": [
       "/blog/markdown-mirrors/",
+      "/docs/audit/",
       "/docs/json-ld/",
       "/docs/llms-txt/",
       "/security-scan/"
@@ -393,7 +442,8 @@
       "/checker/",
       "/docs/ai-crawlers/",
       "/docs/json-ld/",
-      "/docs/llms-txt/"
+      "/docs/llms-txt/",
+      "/score/"
     ],
     "prerendered": true,
     "rawH1Count": 1
@@ -996,7 +1046,8 @@
       "/docs/ai-crawlers/",
       "/docs/audit/",
       "/docs/json-ld/",
-      "/docs/llms-txt/"
+      "/docs/llms-txt/",
+      "/score/"
     ],
     "prerendered": true,
     "rawH1Count": 1
@@ -1313,6 +1364,7 @@
       "/contact/",
       "/docs/ai-crawlers/",
       "/docs/audit/",
+      "/docs/install/",
       "/docs/json-ld/",
       "/docs/llms-txt/",
       "/learn/"
@@ -1350,6 +1402,7 @@
       "/developers.md",
       "/docs/ai-crawlers/",
       "/docs/audit/",
+      "/docs/install/",
       "/docs/json-ld/",
       "/docs/llms-txt/",
       "/learn/",
@@ -1358,6 +1411,7 @@
       "/openapi.json",
       "/privacy/",
       "/robots.txt",
+      "/score/",
       "/security-scan/",
       "/sitemap.xml",
       "/support/",

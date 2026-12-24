@@ -6,7 +6,7 @@ import { SCORE_CATALOG_VERSION } from '@agentmarkup/core/score'
 
 import { MARKDOWN_EXCLUDED_PAGES, websitePrerender } from './prerender-plugin.ts'
 import { author, blogPosts } from './src/data/editorial.ts'
-import { aiCrawlersFaqs, auditFaqs, checkerFaqs, homeFaqs, jsonLdFaqs, llmsTxtFaqs, securityScanFaqs } from './src/data/page-faqs.ts'
+import { aiCrawlersFaqs, auditFaqs, checkerFaqs, homeFaqs, installFaqs, jsonLdFaqs, llmsTxtFaqs, securityScanFaqs } from './src/data/page-faqs.ts'
 
 const __dirname = import.meta.dirname
 const siteUrl = 'https://agentmarkup.dev'
@@ -109,6 +109,18 @@ const informationalPages = [
           ],
         },
       },
+    ],
+  },
+  {
+    path: '/docs/install/',
+    schemas: [
+      {
+        '@type': 'WebPage',
+        name: 'Install agentmarkup by framework',
+        url: `${siteUrl}/docs/install/`,
+        description: 'Install command, smallest working config, output directory and verification command for Vite, Astro, Next.js, Nuxt, the CLI, a plain static folder and custom pipelines.',
+      },
+      { preset: 'faqPage' as const, url: `${siteUrl}/docs/install/`, questions: installFaqs },
     ],
   },
   {
@@ -305,6 +317,7 @@ export default defineConfig({
         score: resolve(__dirname, 'score/index.html'),
         studio: resolve(__dirname, 'studio/index.html'),
         'security-scan': resolve(__dirname, 'security-scan/index.html'),
+        'docs-install': resolve(__dirname, 'docs/install/index.html'),
         'docs-llms-txt': resolve(__dirname, 'docs/llms-txt/index.html'),
         'docs-json-ld': resolve(__dirname, 'docs/json-ld/index.html'),
         'docs-ai-crawlers': resolve(__dirname, 'docs/ai-crawlers/index.html'),
@@ -342,6 +355,7 @@ export default defineConfig({
         'prerender-score': resolve(__dirname, 'src/entries/score.tsx'),
         'prerender-studio': resolve(__dirname, 'src/entries/studio.tsx'),
         'prerender-security-scan': resolve(__dirname, 'src/entries/security-scan.tsx'),
+        'prerender-docs-install': resolve(__dirname, 'src/entries/install.tsx'),
         'prerender-docs-llms-txt': resolve(__dirname, 'src/entries/llms-txt.tsx'),
         'prerender-docs-json-ld': resolve(__dirname, 'src/entries/json-ld.tsx'),
         'prerender-docs-ai-crawlers': resolve(__dirname, 'src/entries/ai-crawlers.tsx'),
@@ -388,8 +402,9 @@ export default defineConfig({
         instructions: 'agentmarkup is an open-source package family for Vite, Astro, Next.js, and Nuxt, plus a framework-agnostic CLI, that makes websites machine-readable for LLMs and AI agents. It generates llms.txt, optional llms-full.txt, injects JSON-LD structured data, can create markdown mirrors from final HTML when raw pages are thin or noisy, manages AI crawler robots.txt directives, and validates everything at build time. The hosted website checker scores any public site 0-100 from a published formula.',
         whenToUse: [
           'To check a public site, use /checker/ for the site score or run `npx @agentmarkup/audit <url> --score` to compare browser and simulated crawler responses for one page and score the site root. Both use the formula at /score/.',
-          'Someone needs llms.txt, llms-full.txt, JSON-LD, markdown mirrors, AI crawler robots.txt rules, or Content-Signal headers generated for their own site. Install the adapter for their framework: `@agentmarkup/vite`, `@agentmarkup/astro`, `@agentmarkup/next` or `@agentmarkup/nuxt`, or `@agentmarkup/cli` for any built static output.',
-          'Before deployment, run `agentmarkup check ./dist --strict` with the build configuration to fail CI on warnings or errors. After deployment, `npx @agentmarkup/audit <url>` fails on errors including a missing requested page. Adding `--score` leaves the exit code unchanged.',
+          'Someone needs llms.txt, llms-full.txt, JSON-LD, markdown mirrors, AI crawler robots.txt rules, or Content-Signal headers generated for their own site. Install the adapter for their framework: `@agentmarkup/vite`, `@agentmarkup/astro`, `@agentmarkup/next` or `@agentmarkup/nuxt`, or `@agentmarkup/cli` for any built static output. Setup for each one is at /docs/install/.',
+          'For a static folder of HTML files with no package.json, nothing has to be installed. From the parent of the folder, run `npx @agentmarkup/cli init ./site --site https://example.com`, then `npx @agentmarkup/cli generate`, then `npx @agentmarkup/cli check ./site`.',
+          'Before deployment, run `agentmarkup check ./dist --strict` with the build configuration to fail CI on warnings or errors. With no config, `agentmarkup check <dir>` validates only the files present, including hand-written ones. After deployment, `npx @agentmarkup/audit <url>` fails on errors including a missing requested page. Adding `--score` leaves the exit code unchanged.',
           'Someone is writing their own prerender or post-build pipeline and wants the generators and validators directly. Use `@agentmarkup/core`, which is framework-agnostic and browser-safe on its main entry.',
           'Someone wants a passive security check of a public site: HTTPS and HSTS, CSP, clickjacking and sniffing protections, cookie flags, mixed content, security.txt, and SPF, DMARC and DNSSEC records. Use the security scan at /security-scan/.',
           `Do not read the score as a ranking, traffic, or citation guarantee. The checker score is a deterministic 0-100 number from a published formula (catalog v${SCORE_CATALOG_VERSION}, see /score/): every point is traceable to a check you can see, no LLM, no heuristics, no off-site search. Build-time validation stays deterministic too: missing required fields are errors, missing recommended fields are warnings. Do not point the checker or the scan at a site the user does not own or is not authorized to test.`,
@@ -418,6 +433,7 @@ export default defineConfig({
           {
             title: 'Guides',
             entries: [
+              { title: 'Install agentmarkup by framework', url: '/docs/install/', description: 'Install command, smallest working config, output directory and verification command for Vite, Astro, Next.js, Nuxt, the CLI, a static folder with no package.json, and @agentmarkup/core' },
               { title: 'Learning center', url: '/learn/', description: 'Plain-language paths for understanding whether AI can find, understand, and access your website' },
               { title: 'Website checker', url: '/checker/', description: 'Check any public site for llms.txt, JSON-LD, robots.txt, sitemap discovery, markdown mirrors, and machine-readable basics, with a deterministic 0-100 agent-readiness score from a published formula' },
               { title: 'Score methodology', url: '/score/', description: 'How the agent-readiness score is computed: the check catalog, pools, grade bands, status rules, estimated gains and every divergence from Ora, rendered from the code that computes it' },

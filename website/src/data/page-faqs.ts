@@ -102,6 +102,12 @@ export const aiCrawlersFaqs: PageFaqItem[] = [
   { question: 'Can I add custom crawler names?', answer: 'Yes. The aiCrawlers config accepts any string as a key, not just the built-in names. This lets you add rules for new or niche crawlers as they appear.' },
 ];
 
+export const installFaqs: PageFaqItem[] = [
+  { question: 'Which agentmarkup package should I install?', answer: 'Install the one that owns your final HTML: @agentmarkup/vite, @agentmarkup/astro, @agentmarkup/next or @agentmarkup/nuxt for those frameworks, @agentmarkup/cli for any other directory of built HTML, and @agentmarkup/core for a custom post-build script.' },
+  { question: 'Can I use agentmarkup without a package.json?', answer: 'Yes. From the parent of the folder you publish, run npx @agentmarkup/cli init ./site --site https://example.com, then npx @agentmarkup/cli generate, then npx @agentmarkup/cli check ./site.' },
+  { question: 'Will it overwrite my existing llms.txt or robots.txt?', answer: 'No, not by default. A curated llms.txt is kept, and in robots.txt agentmarkup manages its own marked block while leaving your matching crawler rules in place. Set llmsTxt.replaceExisting to regenerate llms.txt.' },
+];
+
 export const auditFaqs: PageFaqItem[] = [
   { question: 'Does a 403 for GPTBot mean my site blocks AI?', answer: "Not necessarily. The audit spoofs the user-agent from a generic IP, so a 403 can be a user-agent WAF rule (which does block the real bot) or IP allowlisting (where the verified bot, from the vendor's published IP ranges, is fine). The audit reports this as a warning with both explanations, not as a definitive block." },
   { question: 'Is it safe to point at any URL?', answer: 'Requests use an SSRF-safe fetch: localhost, private, loopback, link-local, CGNAT, and IPv6-bypass address forms are refused, redirects are followed manually and re-validated per hop, and responses are size- and time-bounded. The blocklist mirrors the hosted checker.' },

@@ -69,6 +69,7 @@ function Learn() {
             <p>Choose the implementation guide that matches your stack. These pages include commands, configuration, and build-time behavior.</p>
           </div>
           <nav className="developer-paths" aria-label="Developer learning paths">
+            <a href="/docs/install/">Install by framework</a>
             <a href="/blog/nextjs-llms-txt-json-ld/">Next.js</a>
             <a href="/blog/nuxt-llms-txt-json-ld/">Nuxt</a>
             <a href="/blog/agentmarkup-cli-any-static-site/">Static-site CLI</a>

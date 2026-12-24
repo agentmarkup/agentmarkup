@@ -41,9 +41,9 @@ describe('TOC slugging', () => {
 })
 
 describe('route and content preservation manifest', () => {
-  it('covers every one of the 36 public routes exactly once', () => {
-    expect(manifest).toHaveLength(36)
-    expect(new Set(manifest.map((entry) => entry.route)).size).toBe(36)
+  it('covers every one of the 37 public routes exactly once', () => {
+    expect(manifest).toHaveLength(37)
+    expect(new Set(manifest.map((entry) => entry.route)).size).toBe(37)
   })
 
   for (const entry of manifest) {

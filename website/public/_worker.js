@@ -182,6 +182,24 @@ class InvalidUrlError extends Error {
   }
 }
 
+/**
+ * Install URLs agents guess, mapped to the section of /docs/install/ that
+ * answers them. A Map, so `/docs/constructor` cannot hit an inherited key.
+ */
+const INSTALL_DOC_ANCHORS = new Map([
+  ['vite', '#vite'],
+  ['astro', '#astro'],
+  ['next', '#nextjs'],
+  ['nextjs', '#nextjs'],
+  ['nuxt', '#nuxt'],
+  ['cli', '#cli'],
+  ['static', '#static'],
+  ['core', '#core'],
+  ['getting-started', ''],
+  ['quickstart', ''],
+  ['installation', ''],
+]);
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -226,6 +244,16 @@ export default {
         `No API endpoint at ${url.pathname}. See /openapi.json for the available operations.`,
         404,
         { documentation: `${url.origin}/openapi.json` }
+      );
+    }
+
+    const installPath = resolveInstallRedirect(url.pathname);
+    if (installPath) {
+      return withSecurityHeaders(
+        new Response(null, {
+          status: 301,
+          headers: { location: `${url.origin}${installPath}` },
+        })
       );
     }
 
@@ -2533,6 +2561,17 @@ function resolveApiRoute(pathname) {
 
   const route = match[1].toLowerCase();
   return route === 'check' || route === 'security-scan' ? route : null;
+}
+
+/** `/docs/vite` or `/docs/vite/` to the install page section, `/docs/vite.md` to its mirror. */
+function resolveInstallRedirect(pathname) {
+  const match = /^\/docs\/([a-z-]+)(\.md|\/)?$/.exec(pathname);
+  const anchor = match ? INSTALL_DOC_ANCHORS.get(match[1]) : undefined;
+  if (anchor === undefined) {
+    return null;
+  }
+
+  return match[2] === '.md' ? '/docs/install.md' : `/docs/install/${anchor}`;
 }
 
 function rateLimitHeaders(metadata) {

@@ -30,6 +30,11 @@
     "heading": "Learn how AI sees your website"
   },
   {
+    "route": "/docs/install/",
+    "source": "src/pages/Install.tsx",
+    "heading": "Install agentmarkup by framework"
+  },
+  {
     "route": "/docs/llms-txt/",
     "source": "src/pages/LlmsTxt.tsx",
     "heading": "How to generate llms.txt for your website"
