@@ -46,11 +46,11 @@ export function injectJsonLdTags(html: string, tags: string): string {
 }
 
 export function injectHeadContent(html: string, content: string): string {
-  return (
-    injectBeforePattern(html, content, /<\/head\s*>/i) ??
-    injectBeforePattern(html, content, /<body\b[^>]*>/i) ??
-    `${html}\n${content}`
-  );
+  const headEnd = html.search(/<\/head\s*>/i);
+  const at = headEnd === -1 ? bodyOpenerIndex(html) : headEnd;
+  return at === -1
+    ? `${html}\n${content}`
+    : `${html.slice(0, at)}${content}\n${html.slice(at)}`;
 }
 
 export function hasExistingJsonLdScripts(html: string): boolean {
@@ -126,18 +126,10 @@ export function markdownHrefForPagePath(path: string, basePath = ''): string {
   return basePath.replace(/\/$/, '') + mirror;
 }
 
-function injectBeforePattern(
-  html: string,
-  content: string,
-  pattern: RegExp
-): string | null {
-  const match = pattern.exec(html);
-
-  if (!match || match.index === undefined) {
-    return null;
-  }
-
-  return `${html.slice(0, match.index)}${content}\n${html.slice(match.index)}`;
+/** `html.search(/<body\b[^>]*>/i)`: when no `>` follows the first opener, none follows a later one. */
+function bodyOpenerIndex(html: string): number {
+  const at = html.search(/<body\b/i);
+  return at !== -1 && html.includes('>', at) ? at : -1;
 }
 
 function collectJsonLdTypes(value: unknown, types: Set<string>): void {

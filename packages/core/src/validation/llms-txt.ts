@@ -1,3 +1,4 @@
+import { inlineLinkEnd, scanMarkdownLinks } from '../linear-text.js';
 import type { ValidationResult } from '../types.js';
 
 export function validateLlmsTxt(content: string): ValidationResult[] {
@@ -32,25 +33,27 @@ export function validateLlmsTxt(content: string): ValidationResult[] {
 
     // Link labels may contain backslash-escaped brackets (e.g. "[A \[b\] title]"),
     // which is valid CommonMark, so the label group accepts escaped characters.
-    const linkPattern = /\[((?:\\.|[^\]\\])*)\]\(([^)]*)\)/g;
-    let match;
-    while ((match = linkPattern.exec(line)) !== null) {
+    let lineWithoutMarkdownLinks = '';
+    let textStart = 0;
+    for (const { index, raw, title, url } of scanMarkdownLinks(line)) {
       markdownLinkCount++;
-      const [, title, url] = match;
+      lineWithoutMarkdownLinks += line.slice(textStart, index);
+      textStart = index + raw.length;
       if (!title.trim()) {
         results.push({
           severity: 'warning',
-          message: `llms.txt has link with empty title: ${match[0]}`,
+          message: `llms.txt has link with empty title: ${raw}`,
         });
       }
 
       if (!url.trim()) {
         results.push({
           severity: 'error',
-          message: `llms.txt has link with empty URL: ${match[0]}`,
+          message: `llms.txt has link with empty URL: ${raw}`,
         });
       }
     }
+    lineWithoutMarkdownLinks += line.slice(textStart);
 
     // A list item that carries an http(s) URL outside Markdown link syntax is
     // a plain-text link the llms.txt spec (and tools like Google Lighthouse's
@@ -58,10 +61,6 @@ export function validateLlmsTxt(content: string): ValidationResult[] {
     // keep URL checks independent across lines.
     const isListItem =
       inLinkSection && /^\s*(?:[-*+]|\d+[.)])\s+/.test(line);
-    const lineWithoutMarkdownLinks = line.replace(
-      /\[(?:\\.|[^\]\\])*\]\([^)]*\)/g,
-      ''
-    );
     const hasBareUrl = /https?:\/\/\S/.test(lineWithoutMarkdownLinks);
     if (isListItem && hasBareUrl) {
       bareUrlListLineCount++;
@@ -106,16 +105,10 @@ export function validateLlmsTxtLocalLinks(
   const missing = new Set<string>();
 
   for (const line of linesOutsideCode(content.split('\n'))) {
-    // A destination is `<...>` or a run without spaces that may hold one balanced
-    // level of parentheses, then an optional title. Parsing the title on its own
-    // keeps a parenthesis inside it from pairing with the link's closing one.
-    // The last alternative covers destinations with an unbalanced `(`.
-    for (const match of line.matchAll(
-      /\[(?:\\.|[^\]\\])*\]\((\s*(?:<[^<>]*>|(?:[^\s()]|\([^\s()]*\))*)(?:\s+(?:"[^"]*"|'[^']*'|\([^()]*\)))?\s*|[^)]*)\)/g
-    )) {
+    for (const { url } of scanMarkdownLinks(line, inlineLinkEnd)) {
       // A destination is `<url with spaces>` or runs up to an optional "title".
       const [, bracketed, plain] =
-        match[1].trim().match(/^(?:<([^>]*)>|(\S+))/) ?? [];
+        url.trim().match(/^(?:<([^>]*)>|(\S+))/) ?? [];
       const href = bracketed ?? plain;
       if (!href || /^(?:[a-z][a-z0-9+.-]*:|\/\/|[?#])/i.test(href)) {
         continue;

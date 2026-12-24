@@ -3,7 +3,7 @@ import type {
   ContentSignalHeadersConfig,
   CrawlerDirective,
 } from '../types.js';
-import { fieldValue } from '../linear-text.js';
+import { fieldValue, trimEndChars } from '../linear-text.js';
 import { generateContentSignalHeaderValue } from './headers.js';
 import { hasControlCharacters } from './sanitize.js';
 
@@ -105,10 +105,10 @@ function patchContentSignalBlock(
       .slice(endIdx + CONTENT_SIGNAL_MARKER_END.length)
       .trimStart();
     const parts = [before, block, after].filter(Boolean);
-    return parts.join('\n\n').replace(/\n+$/, '') + '\n';
+    return trimEndChars(parts.join('\n\n'), '\n') + '\n';
   }
 
-  return `${block}\n\n${content.trimStart()}`.replace(/\n+$/, '') + '\n';
+  return trimEndChars(`${block}\n\n${content.trimStart()}`, '\n') + '\n';
 }
 
 /**

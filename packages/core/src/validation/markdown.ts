@@ -1,6 +1,7 @@
 import { markdownHrefForPagePath, normalizePagePath } from '../html.js';
 import { alternateHrefs } from '../alternate-links.js';
 import { stripGeneratedPreamble } from '../generators/markdown-preamble.js';
+import { unwrapFences, unwrapInlineLinks } from '../linear-text.js';
 import type {
   ResolvedLlmsTxtSection,
   ValidationResult,
@@ -10,14 +11,7 @@ export function validateMarkdownContent(
   markdown: string,
   pagePath?: string
 ): ValidationResult[] {
-  const body = stripGeneratedPreamble(markdown);
-  const text = body
-    .replace(/```[^\n]*\n([\s\S]*?)```/g, ' $1 ')
-    .replace(/`([^`\n]+)`/g, '$1')
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
-    .replace(/[#>*_~-]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
+  const text = markdownBodyText(stripGeneratedPreamble(markdown));
 
   if (text.length < 80) {
     return [
@@ -31,6 +25,15 @@ export function validateMarkdownContent(
   }
 
   return [];
+}
+
+/** The words of a mirror body, without the markup around them. */
+export function markdownBodyText(body: string): string {
+  const withoutCodeMarks = unwrapFences(body).replace(/`([^`\n]+)`/g, '$1');
+  return unwrapInlineLinks(withoutCodeMarks)
+    .replace(/[#>*_~-]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 export function validateMarkdownAlternateLink(
