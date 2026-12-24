@@ -2,6 +2,8 @@
 
 Choose the package that can affect the final deployed output.
 
+Install commands and smallest configs for every setup: https://agentmarkup.dev/docs/install/
+
 ## Vite
 
 Use `@agentmarkup/vite` when Vite writes the final HTML files that are deployed.
@@ -70,6 +72,10 @@ Typical fit:
 Run `agentmarkup generate <outDir>` after the site's own build if no adapter generated the files. The CLI uses the explicit directory first, then `outDir` in the config, then `dist`, `build`, `out` or `_site`. It never guesses `public/` because many frameworks use it for source assets.
 
 For a Next.js export, validate with `agentmarkup check out --strict`. For Nuxt, use `agentmarkup check .output/public --strict`. Supply the adapter's options in the CLI config.
+
+For a static folder with no `package.json`, run `npx @agentmarkup/cli init ./site --site <url>` from the parent folder, then `npx @agentmarkup/cli generate`, then `npx @agentmarkup/cli check ./site`. `init` writes a config with no imports, so nothing has to be installed.
+
+Without a config, `agentmarkup check <dir>` validates only the files present. Use it for hand-written files and for output from other tools.
 
 Config is a plain object exported from `agentmarkup.config.mjs` (or `.js` / `.cjs`) in the project root, or a path passed with `--config`.
 
