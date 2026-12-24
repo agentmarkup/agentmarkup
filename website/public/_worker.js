@@ -120,6 +120,13 @@ const CHALLENGE_MARKERS = [
 const CLEANUP_INTERVAL_MS = 5 * 60 * 1000;
 const IP_RATE_LIMIT_WINDOW_MS = 10 * 60 * 1000;
 const IP_RATE_LIMIT_MAX = 10;
+// Without a CHECKS_DB binding the limit is kept in memory, per isolate, so it
+// is lower than the shared one and tracks a bounded number of clients.
+const FALLBACK_RATE_LIMIT_MAX = 3;
+const FALLBACK_MAX_TRACKED_CLIENTS = 1000;
+// A bound but failing CHECKS_DB refuses checks; its schema batch is retried after this.
+const CHECKS_SCHEMA_RETRY_MS = 30 * 1000;
+const STORAGE_RETRY_AFTER_SECONDS = 60;
 const TARGET_CACHE_TTL_MS = 3 * 60 * 1000;
 // D1 rejects a single bound string/blob above its per-value limit with
 // SQLITE_TOOBIG. Skip caching responses whose serialized payload exceeds this
@@ -162,7 +169,9 @@ const SECURITY_HEADERS = {
 };
 
 let checksSchemaReadyPromise;
-let checksSchemaUnavailable = false;
+let checksSchemaRetryAt = 0;
+// Client key -> timestamps (ms) of its checks, used only without a CHECKS_DB binding.
+const fallbackSlots = new Map();
 // Retention DELETEs run at most once per CLEANUP_INTERVAL_MS per isolate
 // instead of three statements on every request, cache hits included.
 let lastCleanupAt = 0;
@@ -842,34 +851,59 @@ async function applyCheckerProtection(
     turnstileVerified: false,
   };
 
-  if (!env?.CHECKS_DB) {
-    return {
-      metadata,
-      response: null,
-    };
-  }
+  const unavailable = () => ({
+    metadata,
+    response: jsonError(
+      'checker_unavailable',
+      'The checker is temporarily unavailable. Try again in a moment.',
+      503,
+      { retryAfterSeconds: STORAGE_RETRY_AFTER_SECONDS },
+      {
+        'retry-after': String(STORAGE_RETRY_AFTER_SECONDS),
+        ...rateLimitHeaders({ ...metadata, remainingChecks: 0 }),
+      }
+    ),
+  });
 
-  const schemaReady = await ensureChecksSchema(env, budget);
-  if (!schemaReady) {
-    return {
-      metadata,
-      response: null,
-    };
-  }
-
-  await cleanupCheckerStorage(env, checkedAt, budget);
-
+  // The slot is reserved before Turnstile or any outbound fetch runs. A bound
+  // database that fails refuses the check: callers may be able to cause that
+  // state, and a per-isolate counter cannot bound it. Only a deployment without
+  // the binding, which no caller can cause, uses the in-memory limiter.
   const ipHash = await hashClientIp(readClientIp(request));
-  const recentState = await getRecentIpState(env, ipHash, checkedAt, budget);
+  let reservation;
+  if (!env?.CHECKS_DB) {
+    metadata.maxChecksPerWindow = FALLBACK_RATE_LIMIT_MAX;
+    reservation = reserveFallbackSlot(ipHash, Date.parse(checkedAt));
+    if (!reservation) {
+      console.error('checker fallback rate limiter is full');
+      return unavailable();
+    }
+  } else {
+    try {
+      if (!(await ensureChecksSchema(env, budget))) {
+        return unavailable();
+      }
+      await cleanupCheckerStorage(env, checkedAt, budget);
+      reservation = await reserveRequestSlot(
+        env,
+        { ipHash, normalized, requestedAt: checkedAt },
+        budget
+      );
+    } catch (error) {
+      console.error('checker rate limit storage failed', error);
+      return unavailable();
+    }
+  }
+
   const turnstileConfig = getTurnstileConfig(env);
 
   metadata.turnstileThreshold = turnstileConfig.enabled
     ? turnstileConfig.threshold
     : null;
 
-  if (recentState.count >= IP_RATE_LIMIT_MAX) {
+  if (!reservation.reserved) {
     const retryAfterSeconds = getRetryAfterSeconds(
-      recentState.oldestRequestedAt,
+      reservation.oldestRequestedAt,
       IP_RATE_LIMIT_WINDOW_MS
     );
 
@@ -891,10 +925,18 @@ async function applyCheckerProtection(
     };
   }
 
-  if (turnstileConfig.enabled && recentState.count >= turnstileConfig.threshold) {
+  if (turnstileConfig.enabled && reservation.position > turnstileConfig.threshold) {
     const verified = await verifyTurnstileToken(env, request, turnstileToken);
 
     if (!verified.ok) {
+      // The site asks once without a token and again with one, so a tokenless
+      // request gives its slot back. A failed token keeps it, which caps the
+      // siteverify calls one client can cause.
+      const released = !turnstileToken?.trim() && (await reservation.release());
+      metadata.remainingChecks = Math.max(
+        metadata.maxChecksPerWindow - reservation.position + (released ? 1 : 0),
+        0
+      );
       return {
         metadata,
         response: jsonError(
@@ -906,29 +948,20 @@ async function applyCheckerProtection(
             turnstileRequired: true,
             turnstileSiteKey: turnstileConfig.siteKey,
             retryAfterSeconds: null,
-          }
+          },
+          rateLimitHeaders(metadata)
         ),
       };
     }
 
     metadata.turnstileVerified = true;
+    await reservation.markVerified();
   }
-
-  await logCheckerRequestEvent(
-    env,
-    {
-      ipHash,
-      normalized,
-      requestedAt: checkedAt,
-      challengePassed: metadata.turnstileVerified,
-    },
-    budget
-  );
 
   return {
     metadata: {
       ...metadata,
-      remainingChecks: Math.max(IP_RATE_LIMIT_MAX - (recentState.count + 1), 0),
+      remainingChecks: Math.max(metadata.maxChecksPerWindow - reservation.position, 0),
     },
     response: null,
   };
@@ -1003,53 +1036,136 @@ async function verifyTurnstileToken(env, request, token) {
   };
 }
 
-async function getRecentIpState(env, ipHash, checkedAt, budget) {
+/**
+ * Takes one slot of the client's window, or none when the window is full. The
+ * count and the insert are ONE statement, so concurrent requests cannot all read
+ * the same count; never split them. `position` is the caller's place in the window.
+ */
+async function reserveRequestSlot(env, payload, budget) {
   const windowStart = new Date(
-    Date.parse(checkedAt) - IP_RATE_LIMIT_WINDOW_MS
+    Date.parse(payload.requestedAt) - IP_RATE_LIMIT_WINDOW_MS
   ).toISOString();
-  countD1(budget, 1);
-  const row = await env.CHECKS_DB.prepare(
-    `
-      SELECT
-        COUNT(*) AS request_count,
-        MIN(requested_at) AS oldest_requested_at
-      FROM checker_request_events
-      WHERE ip_hash = ?
-        AND requested_at >= ?
-    `
-  )
-    .bind(ipHash, windowStart)
-    .first();
-
-  return {
-    count: Number(row?.request_count ?? 0),
-    oldestRequestedAt:
-      typeof row?.oldest_requested_at === 'string'
-        ? row.oldest_requested_at
-        : null,
-  };
-}
-
-async function logCheckerRequestEvent(env, payload, budget) {
-  countD1(budget, 1);
-  await env.CHECKS_DB.prepare(
-    `
-      INSERT INTO checker_request_events (
-        ip_hash,
-        normalized_url,
-        requested_at,
-        challenge_passed
-      )
-      VALUES (?, ?, ?, ?)
-    `
-  )
-    .bind(
+  countD1(budget, 2);
+  const [inserted, counted] = await env.CHECKS_DB.batch([
+    env.CHECKS_DB.prepare(
+      `
+        INSERT INTO checker_request_events (
+          ip_hash,
+          normalized_url,
+          requested_at,
+          challenge_passed
+        )
+        SELECT ?, ?, ?, 0
+        WHERE (
+          SELECT COUNT(*)
+          FROM checker_request_events
+          WHERE ip_hash = ?
+            AND requested_at >= ?
+        ) < ?
+        RETURNING id
+      `
+    ).bind(
       payload.ipHash,
       payload.normalized,
       payload.requestedAt,
-      payload.challengePassed ? 1 : 0
-    )
-    .run();
+      payload.ipHash,
+      windowStart,
+      IP_RATE_LIMIT_MAX
+    ),
+    env.CHECKS_DB.prepare(
+      `
+        SELECT
+          COUNT(*) AS request_count,
+          MIN(requested_at) AS oldest_requested_at
+        FROM checker_request_events
+        WHERE ip_hash = ?
+          AND requested_at >= ?
+      `
+    ).bind(payload.ipHash, windowStart),
+  ]);
+
+  // An unreadable result counts as "not reserved" and "last slot", never as free.
+  const id = inserted?.results?.[0]?.id;
+  const state = counted?.results?.[0];
+  const count = Number(state?.request_count);
+  const updateReservation = async (sql) => {
+    countD1(budget, 1);
+    try {
+      await env.CHECKS_DB.prepare(sql).bind(id).run();
+      return true;
+    } catch (error) {
+      // The row stays and keeps counting against the client.
+      console.error('checker reservation update failed', error);
+      return false;
+    }
+  };
+
+  return {
+    reserved: Number.isInteger(id),
+    position:
+      Number.isFinite(count) && count >= 1
+        ? Math.min(count, IP_RATE_LIMIT_MAX)
+        : IP_RATE_LIMIT_MAX,
+    oldestRequestedAt:
+      typeof state?.oldest_requested_at === 'string'
+        ? state.oldest_requested_at
+        : null,
+    release: () =>
+      updateReservation(`DELETE FROM checker_request_events WHERE id = ?`),
+    markVerified: () =>
+      updateReservation(
+        `UPDATE checker_request_events SET challenge_passed = 1 WHERE id = ?`
+      ),
+  };
+}
+
+/**
+ * The same reservation in this isolate's memory. Synchronous on purpose: an
+ * `await` between reading and storing the timestamps would reopen the race.
+ * Returns null when too many clients are tracked, which bounds memory and fetches.
+ * Trade-off: one sender with 1000 addresses (an IPv6 /48) can lock every new client
+ * out with 503 while it keeps sending. Deployments that expect traffic need CHECKS_DB.
+ */
+function reserveFallbackSlot(ipHash, nowMs) {
+  const windowStart = nowMs - IP_RATE_LIMIT_WINDOW_MS;
+  if (
+    !fallbackSlots.has(ipHash) &&
+    fallbackSlots.size >= FALLBACK_MAX_TRACKED_CLIENTS
+  ) {
+    for (const [key, stamps] of fallbackSlots) {
+      if (!stamps.some((stamp) => stamp >= windowStart)) {
+        fallbackSlots.delete(key);
+      }
+    }
+    if (fallbackSlots.size >= FALLBACK_MAX_TRACKED_CLIENTS) {
+      return null;
+    }
+  }
+
+  const stamps = (fallbackSlots.get(ipHash) ?? []).filter(
+    (stamp) => stamp >= windowStart
+  );
+  const reserved = stamps.length < FALLBACK_RATE_LIMIT_MAX;
+  if (reserved) {
+    stamps.push(nowMs);
+  }
+  fallbackSlots.set(ipHash, stamps);
+
+  return {
+    reserved,
+    position: stamps.length,
+    oldestRequestedAt: new Date(Math.min(...stamps)).toISOString(),
+    release: async () => {
+      // Read the list again: a later request may have replaced it.
+      const current = fallbackSlots.get(ipHash) ?? [];
+      const index = current.indexOf(nowMs);
+      if (index !== -1) {
+        current.splice(index, 1);
+      }
+      return true;
+    },
+    markVerified: async () => {},
+  };
 }
 
 async function cleanupCheckerStorage(env, checkedAt, budget) {
@@ -1262,7 +1378,7 @@ async function persistCheckedUrl(env, payload, budget) {
 }
 
 async function ensureChecksSchema(env, budget) {
-  if (!env?.CHECKS_DB || checksSchemaUnavailable) {
+  if (!env?.CHECKS_DB || Date.now() < checksSchemaRetryAt) {
     return false;
   }
 
@@ -1273,7 +1389,7 @@ async function ensureChecksSchema(env, budget) {
         env.CHECKS_DB.prepare(statement)
       )
     ).catch((error) => {
-      checksSchemaUnavailable = true;
+      checksSchemaRetryAt = Date.now() + CHECKS_SCHEMA_RETRY_MS;
       checksSchemaReadyPromise = null;
       console.error('checker schema initialization failed', error);
       return null;
@@ -2622,6 +2738,8 @@ function json(body, status, extraHeaders = {}) {
       // The quota is a fixed policy, so it can be advertised on every API
       // response including errors and cache hits. Callers that know the
       // caller-specific position pass fuller values, which win via the spread.
+      // Errors answered before the limiter runs state this default even without
+      // CHECKS_DB, where the enforced limit is lower.
       ...rateLimitHeaders(),
       ...extraHeaders,
     },

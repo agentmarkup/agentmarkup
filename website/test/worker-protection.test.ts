@@ -1,0 +1,366 @@
+// @vitest-environment node
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import {
+  apiRequest,
+  installSite,
+  loadWorker,
+  storingD1,
+  tally,
+  type WorkerModule,
+} from './helpers/worker-harness'
+
+type Env = Record<string, unknown>
+
+const SITEVERIFY = 'challenges.cloudflare.com'
+
+/** One GET check. Every caller names its own target, so the shared cache never answers. */
+const check = (worker: WorkerModule, env: Env, ip: string, target: string, token?: string) =>
+  worker.fetch(
+    apiRequest(`/api/check?${new URLSearchParams({ url: target, ...(token ? { turnstileToken: token } : {}) })}`, {
+      ip,
+    }),
+    env
+  )
+
+const times = <T>(count: number, run: (index: number) => T): T[] => Array.from({ length: count }, (_, i) => run(i))
+
+async function sequentially<T>(count: number, run: (index: number) => Promise<T>): Promise<T[]> {
+  const results: T[] = []
+  for (let i = 0; i < count; i += 1) results.push(await run(i))
+  return results
+}
+
+const turnstileEnv = (extra: Env): Env => ({
+  CHECKER_TURNSTILE_SITE_KEY: 'site-key',
+  CHECKER_TURNSTILE_SECRET_KEY: 'secret-key',
+  ...extra,
+})
+
+const eventRows = (db: ReturnType<typeof storingD1>) => db.rows('checker_request_events')
+
+describe('SEC-04: the rate limit is atomic', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  it('SEC-04: 20 concurrent checks from one client allow exactly 10 and write exactly 10 event rows', async () => {
+    const calls = installSite()
+    await check(await loadWorker(), { CHECKS_DB: storingD1() }, '192.0.2.1', 'reference.example.com')
+    const fetchesPerCheck = calls.length
+    expect(fetchesPerCheck).toBeGreaterThan(0)
+    calls.length = 0
+
+    const worker = await loadWorker()
+    const db = storingD1({ latency: 'macrotask' })
+    const responses = await Promise.all(
+      times(20, (i) => check(worker, { CHECKS_DB: db }, '192.0.2.1', `site${i}.example.com`))
+    )
+
+    expect(tally(responses)).toEqual({ 200: 10, 429: 10 })
+    expect(eventRows(db)).toHaveLength(10)
+    const remaining = responses
+      .filter(({ status }) => status === 200)
+      .map(({ headers }) => Number(headers.get('ratelimit-remaining')))
+    expect(remaining.sort((a, b) => a - b)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9])
+    const refused = responses.find(({ status }) => status === 429)
+    expect(Number(refused?.headers.get('retry-after'))).toBeGreaterThan(0)
+    expect(calls).toHaveLength(10 * fetchesPerCheck)
+  })
+
+  it('SEC-04: 20 concurrent security scans and checks mixed share the same 10 slots', async () => {
+    installSite()
+    const worker = await loadWorker()
+    const db = storingD1({ latency: 'macrotask' })
+    const responses = await Promise.all(
+      times(20, (i) =>
+        i % 2
+          ? check(worker, { CHECKS_DB: db }, '192.0.2.2', `site${i}.example.com`)
+          : worker.fetch(
+              apiRequest('/api/security-scan', { ip: '192.0.2.2', body: { url: `site${i}.example.com` } }),
+              { CHECKS_DB: db }
+            )
+      )
+    )
+
+    expect(tally(responses)).toEqual({ 200: 10, 429: 10 })
+    expect(eventRows(db)).toHaveLength(10)
+  })
+
+  it('SEC-04: the Turnstile threshold is applied to the reserved position under concurrency', async () => {
+    const calls = installSite()
+    const worker = await loadWorker()
+    const db = storingD1({ latency: 'macrotask' })
+    const env = turnstileEnv({ CHECKS_DB: db })
+    const responses = await Promise.all(times(20, (i) => check(worker, env, '192.0.2.3', `site${i}.example.com`)))
+
+    const counts = tally(responses)
+    expect(counts[200]).toBe(5)
+    expect((counts[403] ?? 0) + (counts[429] ?? 0)).toBe(15)
+    expect(counts[403]).toBeGreaterThanOrEqual(5)
+    expect(eventRows(db)).toHaveLength(5)
+
+    // The refused requests carried no token, so they gave their slots back.
+    const later = await check(worker, env, '192.0.2.3', 'later.example.com')
+    expect(later.status).toBe(403)
+    expect(await later.json()).toMatchObject({ code: 'verification_required', turnstileRequired: true })
+    expect(calls.filter((url) => url.includes(SITEVERIFY))).toHaveLength(0)
+  })
+
+  it('SEC-04: the 11th sequential request is refused with retry-after and writes no row', async () => {
+    installSite()
+    const worker = await loadWorker()
+    const db = storingD1()
+    const responses = await sequentially(13, (i) =>
+      check(worker, { CHECKS_DB: db }, '192.0.2.4', `site${i}.example.com`)
+    )
+
+    expect(responses.map(({ status }) => status)).toEqual([...times(10, () => 200), 429, 429, 429])
+    expect(eventRows(db)).toHaveLength(10)
+    const body = (await responses[10].json()) as { code: string; retryAfterSeconds: number }
+    expect(body.code).toBe('rate_limited')
+    expect(body.retryAfterSeconds).toBeGreaterThanOrEqual(1)
+    expect(body.retryAfterSeconds).toBeLessThanOrEqual(600)
+    expect(responses[10].headers.get('retry-after')).toBe(String(body.retryAfterSeconds))
+    expect(responses[10].headers.get('ratelimit-remaining')).toBe('0')
+  })
+
+  it('SEC-04: a check stops counting 10 minutes after it was made, and not before', async () => {
+    installSite()
+    const worker = await loadWorker()
+    const env = { CHECKS_DB: storingD1() }
+    const start = Date.now()
+    const checkAt = (minutes: number, target: string) => {
+      vi.setSystemTime(start + minutes * 60_000)
+      return check(worker, env, '192.0.2.6', target)
+    }
+    vi.useFakeTimers({ toFake: ['Date'], now: start })
+    await sequentially(9, (i) => checkAt(0, `site${i}.example.com`))
+    expect((await checkAt(2, 'tenth.example.com')).status).toBe(200)
+    expect((await checkAt(9.9, 'early.example.com')).status).toBe(429)
+
+    // The nine checks of minute 0 have aged out, the one of minute 2 still counts.
+    const later = await checkAt(10.1, 'later.example.com')
+    expect(later.status).toBe(200)
+    expect(later.headers.get('ratelimit-remaining')).toBe('8')
+  })
+
+  it('SEC-04: a 403 verification_required answer states the quota that is left', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    installSite((url) => (url.hostname === SITEVERIFY ? Response.json({ success: false }) : undefined))
+    const worker = await loadWorker()
+    let failDelete = false
+    const db = storingD1({
+      failOn: (sql) => (failDelete && sql.includes('WHERE id = ?') ? 'D1_ERROR: delete failed' : null),
+    })
+    const env = turnstileEnv({ CHECKS_DB: db })
+    await sequentially(5, (i) => check(worker, env, '192.0.2.7', `site${i}.example.com`))
+    const refuse = async (token?: string) => {
+      const response = await check(worker, env, '192.0.2.7', 'example.com', token)
+      return [response.status, response.headers.get('ratelimit-remaining'), eventRows(db).length]
+    }
+
+    // No token, or a blank one, gives its slot back; a rejected token uses one up.
+    expect(await refuse()).toEqual([403, '5', 5])
+    expect(await refuse('  ')).toEqual([403, '5', 5])
+    expect(await refuse('rejected')).toEqual([403, '4', 6])
+    expect(await refuse()).toEqual([403, '4', 6])
+    // A slot that storage fails to give back is not advertised as free.
+    failDelete = true
+    expect(await refuse()).toEqual([403, '3', 7])
+    failDelete = false
+    expect(await refuse('rejected')).toEqual([403, '2', 8])
+    expect(await refuse('rejected')).toEqual([403, '1', 9])
+    expect(await refuse('rejected')).toEqual([403, '0', 10])
+    expect(await refuse('rejected')).toEqual([429, '0', 10])
+  })
+
+  it('SEC-04: a failed Turnstile verification keeps its slot, a request without a token gives it back', async () => {
+    installSite((url, init) => {
+      if (url.hostname !== SITEVERIFY) return undefined
+      const token = (init?.body as URLSearchParams).get('response')
+      if (token === 'unreachable') throw new Error('siteverify is down')
+      return Response.json({ success: token === 'good' })
+    })
+    const worker = await loadWorker()
+    const db = storingD1()
+    const env = turnstileEnv({ CHECKS_DB: db })
+    const tokens = [undefined, undefined, undefined, undefined, undefined, undefined, 'good', 'rejected', 'unreachable']
+    const responses = await sequentially(tokens.length, (i) =>
+      check(worker, env, '192.0.2.5', `site${i}.example.com`, tokens[i])
+    )
+
+    expect(responses.map(({ status }) => status)).toEqual([200, 200, 200, 200, 200, 403, 200, 403, 403])
+    expect(eventRows(db).map((row) => row.challenge_passed)).toEqual([0, 0, 0, 0, 0, 1, 0, 0])
+  })
+})
+
+describe('SEC-04: the rate limit fails closed', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  it('SEC-04: without a CHECKS_DB binding one client gets 3 checks per window, sequentially and concurrently', async () => {
+    installSite()
+    const worker = await loadWorker()
+    const responses = await sequentially(25, (i) => check(worker, {}, '192.0.2.11', `site${i}.example.com`))
+    expect(tally(responses)).toEqual({ 200: 3, 429: 22 })
+    expect(responses.slice(0, 4).map(({ headers }) => headers.get('ratelimit-remaining'))).toEqual(['2', '1', '0', '0'])
+    expect(responses[0].headers.get('ratelimit-limit')).toBe('3')
+    expect(await responses[0].json()).toMatchObject({
+      storage: { reason: 'binding-not-configured' },
+      protection: { maxChecksPerWindow: 3 },
+    })
+
+    const concurrent = await Promise.all(
+      times(20, (i) => check(worker, {}, '192.0.2.12', `other${i}.example.com`))
+    )
+    expect(tally(concurrent)).toEqual({ 200: 3, 429: 17 })
+
+    // The window slides: the first client is served again once its checks have aged out.
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 10 * 60 * 1000 + 1000 })
+    expect((await check(worker, {}, '192.0.2.11', 'later.example.com')).status).toBe(200)
+  })
+
+  it('SEC-04: the fallback limiter applies the Turnstile threshold and releases tokenless requests', async () => {
+    installSite((url) => (url.hostname === SITEVERIFY ? Response.json({ success: true }) : undefined))
+    const worker = await loadWorker()
+    const env = turnstileEnv({ CHECKER_TURNSTILE_THRESHOLD: '1' })
+    const tokens = [undefined, undefined, undefined, undefined, 'good', 'good', 'good']
+    const responses = await sequentially(tokens.length, (i) =>
+      check(worker, env, '192.0.2.13', `site${i}.example.com`, tokens[i])
+    )
+    expect(responses.map(({ status }) => status)).toEqual([200, 403, 403, 403, 200, 200, 429])
+    // Every answer of the limiter states the limit it enforces.
+    expect(responses.map(({ headers }) => headers.get('ratelimit-limit'))).toEqual(times(7, () => '3'))
+    expect(responses.map(({ headers }) => headers.get('ratelimit-remaining'))).toEqual(['2', '2', '2', '2', '1', '0', '0'])
+  })
+
+  it('SEC-04: the fallback limiter keeps the slot of a rejected token, which caps the siteverify calls', async () => {
+    const calls = installSite((url) => (url.hostname === SITEVERIFY ? Response.json({ success: false }) : undefined))
+    const worker = await loadWorker()
+    const env = turnstileEnv({ CHECKER_TURNSTILE_THRESHOLD: '1' })
+    const tokens = [undefined, 'rejected', 'rejected', 'rejected', 'rejected']
+    const responses = await sequentially(tokens.length, (i) =>
+      check(worker, env, '192.0.2.19', `site${i}.example.com`, tokens[i])
+    )
+
+    expect(responses.map(({ status }) => status)).toEqual([200, 403, 403, 429, 429])
+    expect(responses.map(({ headers }) => headers.get('ratelimit-remaining'))).toEqual(['2', '1', '0', '0', '0'])
+    expect(calls.filter((url) => url.includes(SITEVERIFY))).toHaveLength(2)
+  })
+
+  it('SEC-04: the fallback limiter refuses new clients once 1000 are tracked and never grows past that', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    installSite(() => new Response('', { status: 404 }))
+    const worker = await loadWorker()
+    const address = (i: number) => `2001:db8:4:${i.toString(16)}::1`
+    const known = await sequentially(1000, (i) => check(worker, {}, address(i), 'example.com'))
+    expect(tally(known)).toEqual({ 200: 1000 })
+
+    const refused = await check(worker, {}, address(1000), 'example.com')
+    expect(refused.status).toBe(503)
+    expect(await refused.json()).toMatchObject({ code: 'checker_unavailable' })
+    expect(errorSpy).toHaveBeenCalledWith('checker fallback rate limiter is full')
+
+    const again = await sequentially(3, () => check(worker, {}, address(0), 'example.com'))
+    expect(again.map(({ status }) => status)).toEqual([200, 200, 429])
+
+    // Expired clients are dropped, so a full table is not a permanent refusal.
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 10 * 60 * 1000 + 1000 })
+    expect((await check(worker, {}, address(1000), 'example.com')).status).toBe(200)
+  })
+
+  it('SEC-04: a failing schema batch refuses every request with 503 and recovers after the cooldown', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const calls = installSite()
+    const worker = await loadWorker()
+    let broken = true
+    let schemaBatches = 0
+    const db = storingD1({
+      failBatchWhen: (list) => {
+        if (!list.some(({ sql }) => sql.includes('CREATE TABLE'))) return null
+        schemaBatches += 1
+        return broken ? 'D1_ERROR: MARKER_SCHEMA quota' : null
+      },
+    })
+    const responses = await sequentially(25, (i) =>
+      check(worker, { CHECKS_DB: db }, '192.0.2.14', `site${i}.example.com`)
+    )
+
+    expect(tally(responses)).toEqual({ 503: 25 })
+    expect(calls).toHaveLength(0)
+    expect(schemaBatches).toBe(1)
+    expect(responses[0].headers.get('retry-after')).toBe('60')
+    expect(responses[0].headers.get('ratelimit-remaining')).toBe('0')
+    const text = await responses[0].text()
+    expect(JSON.parse(text)).toMatchObject({ code: 'checker_unavailable', retryAfterSeconds: 60 })
+    expect(text).not.toContain('MARKER')
+
+    broken = false
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 31_000 })
+    expect((await check(worker, { CHECKS_DB: db }, '192.0.2.14', 'example.com')).status).toBe(200)
+  })
+
+  it.each(['/api/check', '/api/security-scan'])(
+    'SEC-04: a failing reservation batch refuses with 503 and starts no fetch on %s',
+    async (path) => {
+      vi.spyOn(console, 'error').mockImplementation(() => {})
+      const calls = installSite()
+      const worker = await loadWorker()
+      const db = storingD1({
+        failOn: (sql) =>
+          sql.includes('checker_request_events') && !/CREATE|DELETE/.test(sql) ? 'D1_ERROR: MARKER_EVENTS' : null,
+      })
+      const response = await worker.fetch(apiRequest(path, { ip: '192.0.2.15', body: { url: 'example.com' } }), {
+        CHECKS_DB: db,
+      })
+
+      expect(response.status).toBe(503)
+      expect(calls).toHaveLength(0)
+      expect(await response.text()).not.toContain('MARKER')
+    }
+  )
+
+  it('SEC-04: a D1 that returns no RETURNING row is treated as not reserved', async () => {
+    const calls = installSite()
+    const worker = await loadWorker()
+    const db = storingD1()
+    const batch = db.batch
+    db.batch = async (list) => (await batch(list)).map(({ success }) => ({ success, results: [] }))
+    const response = await check(worker, { CHECKS_DB: db }, '192.0.2.16', 'example.com')
+
+    expect(response.status).toBe(429)
+    expect(calls).toHaveLength(0)
+  })
+
+  it.each<{ name: string; results: Record<string, unknown>[] }>([
+    { name: 'no row', results: [] },
+    { name: 'not a number', results: [{ request_count: 'x' }] },
+    { name: 'zero', results: [{ request_count: 0 }] },
+  ])('SEC-04: a reserved slot with an unreadable count is the last slot, never a free one ($name)', async ({ results }) => {
+    const calls = installSite()
+    const worker = await loadWorker()
+    const db = storingD1()
+    const batch = db.batch
+    db.batch = async (list) => {
+      const answers = await batch(list)
+      return list[0].sql.includes('RETURNING id') ? [answers[0], { success: true, results }] : answers
+    }
+
+    const open = await check(worker, { CHECKS_DB: db }, '192.0.2.17', 'example.com')
+    expect(open.status).toBe(200)
+    expect(open.headers.get('ratelimit-remaining')).toBe('0')
+    expect(await open.json()).toMatchObject({ protection: { remainingChecks: 0 } })
+    calls.length = 0
+
+    const env = turnstileEnv({ CHECKS_DB: db, CHECKER_TURNSTILE_THRESHOLD: '1' })
+    const challenged = await check(worker, env, '192.0.2.18', 'example.com')
+    expect(challenged.status).toBe(403)
+    expect(await challenged.json()).toMatchObject({ code: 'verification_required', turnstileRequired: true })
+    expect(calls).toEqual([])
+  })
+})

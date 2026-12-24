@@ -192,6 +192,30 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "The checker is temporarily unavailable and started no request to the target. Wait for the period given by the `Retry-After` header.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": "The checker is temporarily unavailable. Try again in a moment.",
+                  "code": "checker_unavailable",
+                  "retryAfterSeconds": 60
+                }
+              }
+            }
           }
         }
       },
@@ -341,6 +365,30 @@
                 "example": {
                   "error": "The request could not be completed.",
                   "code": "server_error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The checker is temporarily unavailable and started no request to the target. Wait for the period given by the `Retry-After` header.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": "The checker is temporarily unavailable. Try again in a moment.",
+                  "code": "checker_unavailable",
+                  "retryAfterSeconds": 60
                 }
               }
             }
@@ -503,6 +551,30 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "The checker is temporarily unavailable and started no request to the target. Wait for the period given by the `Retry-After` header.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": "The checker is temporarily unavailable. Try again in a moment.",
+                  "code": "checker_unavailable",
+                  "retryAfterSeconds": 60
+                }
+              }
+            }
           }
         }
       },
@@ -652,6 +724,30 @@
                 "example": {
                   "error": "The request could not be completed.",
                   "code": "server_error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The checker is temporarily unavailable and started no request to the target. Wait for the period given by the `Retry-After` header.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": "The checker is temporarily unavailable. Try again in a moment.",
+                  "code": "checker_unavailable",
+                  "retryAfterSeconds": 60
                 }
               }
             }
@@ -808,6 +904,30 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "The checker is temporarily unavailable and started no request to the target. Wait for the period given by the `Retry-After` header.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": "The checker is temporarily unavailable. Try again in a moment.",
+                  "code": "checker_unavailable",
+                  "retryAfterSeconds": 60
+                }
+              }
+            }
           }
         }
       }
@@ -961,6 +1081,30 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "The checker is temporarily unavailable and started no request to the target. Wait for the period given by the `Retry-After` header.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": "The checker is temporarily unavailable. Try again in a moment.",
+                  "code": "checker_unavailable",
+                  "retryAfterSeconds": 60
+                }
+              }
+            }
           }
         }
       }
@@ -1012,7 +1156,8 @@
               "verification_required",
               "not_found",
               "server_error",
-              "checker_error"
+              "checker_error",
+              "checker_unavailable"
             ]
           },
           "retryAfterSeconds": {

@@ -1,9 +1,9 @@
 // Fetcher parity: one stubbed origin fed to the audit collector and to the
-// website checker worker (imported by relative path, no D1, same abort-honouring
-// stub under fake timers) must give the same `evaluateSiteChecks` output and the
-// same `scoreChecks` report. Evaluator output, not raw evidence, so harmless
-// field-order and timing differences do not count; the raw resources are still
-// compared on every field except `durationMs`.
+// website checker worker (imported by relative path, a fresh storing D1 per run,
+// same abort-honouring stub under fake timers) must give the same
+// `evaluateSiteChecks` output and the same `scoreChecks` report. Evaluator output,
+// not raw evidence, so harmless field-order and timing differences do not count;
+// the raw resources are still compared on every field except `durationMs`.
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -19,6 +19,7 @@ import {
 } from '@agentmarkup/core/score';
 // @ts-expect-error - the deployed Pages worker is plain JS with no type declarations
 import worker from '../../../website/public/_worker.js';
+import { storingD1 } from '../../../website/test/helpers/worker-harness.js';
 import { DISCOVERY_HEADER_NAMES, collectSiteEvidence } from '../src/collect.js';
 import {
   ABOUT_HTML,
@@ -66,6 +67,16 @@ function parityOrigin(): Record<string, Route> {
   };
 }
 
+/**
+ * One worker check on an empty database. Without a CHECKS_DB binding the rate limiter
+ * allows only a few checks per client, and a shared one would answer from its cache.
+ */
+function runWorker(): Promise<Response> {
+  return settleWithFakeTimers(
+    worker.fetch(new Request(CHECK_URL), { CHECKS_DB: storingD1() }) as Promise<Response>
+  );
+}
+
 type Resource = Record<string, unknown> & { durationMs?: number };
 
 const WORKER_SOURCE = readFileSync(new URL('../../../website/public/_worker.js', import.meta.url), 'utf8');
@@ -111,7 +122,7 @@ describe('collector and worker parity', () => {
     vi.setSystemTime(START);
     const workerStub = createFetchStub(parityOrigin());
     vi.stubGlobal('fetch', workerStub.fetch);
-    const response = await settleWithFakeTimers(worker.fetch(new Request(CHECK_URL), {}) as Promise<Response>);
+    const response = await runWorker();
     expect(response.status).toBe(200);
     const workerPayload = (await response.json()) as SiteEvidence & Record<string, unknown>;
 
@@ -158,7 +169,7 @@ describe('collector and worker parity', () => {
   async function runBoth(origin: () => Record<string, Route>) {
     vi.setSystemTime(START);
     vi.stubGlobal('fetch', createFetchStub(origin()).fetch);
-    const response = await settleWithFakeTimers(worker.fetch(new Request(CHECK_URL), {}) as Promise<Response>);
+    const response = await runWorker();
     expect(response.status).toBe(200);
     const workerPayload = (await response.json()) as SiteEvidence;
 

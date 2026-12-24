@@ -1138,10 +1138,10 @@ describe('worker check chain', () => {
     })
 
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
-    const db = storingD1()
-    db.prepare = () => {
-      throw new Error('D1_ERROR: database is locked')
-    }
+    // Only the cache read fails: a failing rate-limit statement answers 503 (SEC-04).
+    const db = storingD1({
+      failOn: (sql) => (sql.includes('SELECT response_json') ? 'D1_ERROR: database is locked' : null),
+    })
     const broken = await worker.fetch(apiRequest(CHECK_URL, { ip: nextClientIp() }), { CHECKS_DB: db })
     expect(broken.status).toBe(500)
     expect(broken.headers.get('content-type')).toContain('application/json')
