@@ -324,6 +324,35 @@ describe('agentmarkup plugin', () => {
     expect(result).toContain('href="/docs/guide.md"');
   });
 
+  it.each([false, true])('writes one combined _headers file (already in bundle: %s)', (existing) => {
+    const plugin = agentmarkup({
+      site: 'https://example.com/docs/',
+      name: 'Example',
+      markdownPages: { enabled: true },
+      contentSignalHeaders: { enabled: true },
+    });
+    const authored = '/assets/*\n  Cache-Control: public, max-age=3600\n';
+    const bundle = {
+      'index.html': { type: 'asset', source: '<html><body><h1>Home</h1></body></html>' },
+      ...(existing && { _headers: { type: 'asset', source: authored } }),
+    };
+    const emitFile = vi.fn();
+    type GenerateBundle = NonNullable<typeof plugin.generateBundle>;
+    plugin.generateBundle?.call(
+      { emitFile } as unknown as Parameters<GenerateBundle>[0],
+      {} as Parameters<GenerateBundle>[0],
+      bundle as unknown as Parameters<GenerateBundle>[1]
+    );
+
+    const emitted = emitFile.mock.calls.filter(([asset]) => asset.fileName === '_headers');
+    expect(emitted).toHaveLength(existing ? 0 : 1);
+    const headers = existing ? bundle._headers?.source : emitted[0][0].source;
+    expect(headers).toMatch(existing ? /^\/assets\/\*/ : /^# BEGIN agentmarkup/);
+    if (existing) expect(headers).toContain(authored);
+    expect(headers).toContain('Content-Signal: ai-train=yes, search=yes, ai-input=yes');
+    expect(headers).toContain('/docs/index.md\n  Link: <https://example.com/docs/>; rel="canonical"');
+  });
+
   it('emits an A2A Agent Card asset when configured', () => {
     const plugin = agentmarkup({
       site: 'https://example.com',

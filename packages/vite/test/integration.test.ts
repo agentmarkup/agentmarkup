@@ -634,14 +634,11 @@ describe('agentmarkup integration', () => {
     expect(headers).not.toContain('Content-Signal:');
   });
 
-  it('preserves markdown canonical headers when patching an existing public _headers file', async () => {
+  it.each(['public', 'bundle'])('merges both blocks into _headers from the %s', async (source) => {
+    const authored = '/assets/*\n  Cache-Control: public, max-age=31536000, immutable\n';
     const root = await createFixture({
       'src/main.js': 'console.log("agentmarkup existing headers fixture");\n',
-      'public/_headers': [
-        '/assets/*',
-        '  Cache-Control: public, max-age=31536000, immutable',
-        '',
-      ].join('\n'),
+      'public/_headers': authored,
       'index.html': [
         '<!doctype html>',
         '<html lang="en">',
@@ -669,13 +666,24 @@ describe('agentmarkup integration', () => {
           enabled: true,
         },
       },
-      ['index.html']
+      ['index.html'],
+      source === 'bundle' ? [{
+        name: 'custom-headers',
+        enforce: 'pre',
+        generateBundle() {
+          this.emitFile({
+            type: 'asset',
+            fileName: '_headers',
+            source: authored + '  X-Custom: from-plugin\n',
+          });
+        },
+      }] : []
     );
 
     const headers = await readDistFile(root, '_headers');
 
-    expect(headers).toContain('/assets/*');
-    expect(headers).toContain('Cache-Control: public, max-age=31536000, immutable');
+    expect(headers).toContain(authored);
+    if (source === 'bundle') expect(headers).toContain('X-Custom: from-plugin');
     expect(headers).toContain('Content-Signal: ai-train=yes, search=yes, ai-input=yes');
     expect(headers).toContain('/index.md');
     expect(headers).toContain('Link: <https://example.com/>; rel="canonical"');

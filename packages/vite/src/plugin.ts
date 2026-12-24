@@ -71,7 +71,6 @@ export function agentmarkup(config: AgentMarkupConfig): Plugin {
   let crawlersConfigured = 0;
   let robotsTxtStatus: 'patched' | 'preserved' | 'none' = 'none';
   let contentSignalHeadersStatus: 'generated' | 'preserved' | 'none' = 'none';
-  let pendingMarkdownCanonicalEntries: MarkdownCanonicalHeaderEntry[] = [];
   let publicDir: string | undefined;
   let outDir: string | undefined;
   let writesBuildOutput = true;
@@ -94,7 +93,6 @@ export function agentmarkup(config: AgentMarkupConfig): Plugin {
     crawlersConfigured = 0;
     robotsTxtStatus = 'none';
     contentSignalHeadersStatus = 'none';
-    pendingMarkdownCanonicalEntries = [];
   }
 
   return {
@@ -207,6 +205,7 @@ export function agentmarkup(config: AgentMarkupConfig): Plugin {
       const resolvedLlmsSections = resolveLlmsTxtSections(config);
       const markdownByUrl: Record<string, string> = {};
       const availableMarkdownUrls = new Set<string>();
+      const markdownCanonicalEntries: MarkdownCanonicalHeaderEntry[] = [];
 
       if (config.agentCard && config.agentCard.enabled !== false) {
         let existingAgentCard: string | null = null;
@@ -407,7 +406,6 @@ export function agentmarkup(config: AgentMarkupConfig): Plugin {
 
       if (isFeatureEnabled(config.markdownPages)) {
         let preservedMarkdownPages = 0;
-        const markdownCanonicalEntries: MarkdownCanonicalHeaderEntry[] = [];
         const htmlAssets: Array<[string, AssetLike]> = Object.entries(bundle).flatMap(
           ([fileName, asset]) =>
             fileName.endsWith('.html') && isAssetLike(asset)
@@ -501,47 +499,6 @@ export function agentmarkup(config: AgentMarkupConfig): Plugin {
             : preservedMarkdownPages > 0
               ? 'preserved'
               : 'none';
-        pendingMarkdownCanonicalEntries = markdownCanonicalEntries;
-
-        if (markdownCanonicalEntries.length > 0) {
-          const headersFileName = '_headers';
-          const headersPatch = resolveHeadersPatchInputs(
-            bundle,
-            publicDir,
-            headersFileName
-          );
-          const existingHeadersText = headersPatch.existingHeadersText;
-          const patchedHeaders = patchMarkdownCanonicalHeaders(
-            existingHeadersText,
-            markdownCanonicalEntries
-          );
-          const preserved =
-            existingHeadersText !== null &&
-            patchedHeaders === ensureTrailingNewline(existingHeadersText);
-
-          markdownCanonicalHeadersCount = markdownCanonicalEntries.length;
-          markdownCanonicalHeadersStatus = preserved ? 'preserved' : 'generated';
-
-          if (preserved) {
-            if (!headersPatch.existingHeadersAsset && existingHeadersText) {
-              this.emitFile({
-                type: 'asset',
-                fileName: headersFileName,
-                source: ensureTrailingNewline(existingHeadersText),
-              });
-            }
-          } else {
-            if (headersPatch.existingHeadersAsset) {
-              delete bundle[headersFileName];
-            }
-
-            this.emitFile({
-              type: 'asset',
-              fileName: headersFileName,
-              source: patchedHeaders,
-            });
-          }
-        }
 
         if (!writesBuildOutput && !config.validation?.disabled && resolvedLlmsSections.length > 0) {
           validationResults.push(
@@ -619,45 +576,34 @@ export function agentmarkup(config: AgentMarkupConfig): Plugin {
         }
       }
 
-      if (isFeatureEnabled(config.contentSignalHeaders)) {
-        const headersFileName = '_headers';
-        const headersPatch = resolveHeadersPatchInputs(
+      const includeSignal = isFeatureEnabled(config.contentSignalHeaders);
+      if (includeSignal || markdownCanonicalEntries.length > 0) {
+        // Vite may defer emitted assets until this hook returns. Merge both blocks first.
+        const { existingHeadersAsset, existingHeadersText } = resolveHeadersPatchInputs(
           bundle,
           publicDir,
-          headersFileName
+          '_headers'
         );
-        const existingHeadersText = headersPatch.existingHeadersText;
-        const patchedHeaders = patchHeadersFile(
-          existingHeadersText,
-          config.contentSignalHeaders,
-          {
-            markdownCanonicalEntries: pendingMarkdownCanonicalEntries,
-          }
-        );
-        const preserved =
-          existingHeadersText !== null &&
-          patchedHeaders === ensureTrailingNewline(existingHeadersText);
+        const original = existingHeadersText ? ensureTrailingNewline(existingHeadersText) : '';
+        let headers = original;
 
-        contentSignalHeadersStatus = preserved ? 'preserved' : 'generated';
+        if (includeSignal) {
+          const next = patchHeadersFile(headers, config.contentSignalHeaders);
+          contentSignalHeadersStatus = next === headers ? 'preserved' : 'generated';
+          headers = next;
+        }
 
-        if (preserved) {
-          if (!headersPatch.existingHeadersAsset && existingHeadersText) {
-            this.emitFile({
-              type: 'asset',
-              fileName: headersFileName,
-              source: ensureTrailingNewline(existingHeadersText),
-            });
-          }
-        } else {
-          if (headersPatch.existingHeadersAsset) {
-            delete bundle[headersFileName];
-          }
+        if (markdownCanonicalEntries.length > 0) {
+          const next = patchMarkdownCanonicalHeaders(headers, markdownCanonicalEntries);
+          markdownCanonicalHeadersCount = markdownCanonicalEntries.length;
+          markdownCanonicalHeadersStatus = next === headers ? 'preserved' : 'generated';
+          headers = next;
+        }
 
-          this.emitFile({
-            type: 'asset',
-            fileName: headersFileName,
-            source: patchedHeaders,
-          });
+        if (!existingHeadersAsset) {
+          this.emitFile({ type: 'asset', fileName: '_headers', source: headers });
+        } else if (headers !== original) {
+          existingHeadersAsset.source = headers;
         }
       }
     },

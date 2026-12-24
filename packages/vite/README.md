@@ -112,7 +112,9 @@ The build preserves curated `llms.txt` files and matching crawler rules by defau
 
 Markdown mirrors are optional. They work best for thin, noisy or client-rendered HTML. Add a `404` page to `markdownPages.exclude` to avoid publishing a `/404.md` that returns a successful response with a “not found” message. Excluded pages get no generated mirror, alternate link, canonical header, Markdown URL in `llms.txt` or missing-mirror warning.
 
-Set `markdownPages.replaceExisting` to regenerate curated mirrors. In `_headers`, agentmarkup updates its marked blocks and preserves rules outside them.
+Set `markdownPages.replaceExisting` to regenerate curated mirrors. The Vite plugin writes one `_headers` file for Markdown canonicals and `Content-Signal`. It patches an asset supplied by an earlier plugin in place, falling back to `public/_headers` when the bundle has none. Rules outside the managed blocks are preserved.
+
+If your host serves `guide/index.html` only at `/docs/guide/`, set Vite's `base` to `/docs/` and agentmarkup's `site` to `https://example.com/docs/`. Add `<link rel="canonical" href="https://example.com/docs/guide/">` to the page so the Markdown source URL and canonical header keep the trailing slash. Use the same slash convention for HTML links in `llms.txt`, such as `/legal/` for an excluded page.
 
 `llmsTxt.whenToUse` takes a short list of the concrete jobs your site is right for, rendered as a labelled bullet list in the free-form part of `llms.txt` before the first `##` section. It tells an agent when to reach for you, which a list of links does not. Be specific about the tasks, and say what the site is not for.
 
