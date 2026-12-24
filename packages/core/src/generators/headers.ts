@@ -2,6 +2,7 @@ import type {
   ContentSignalDirective,
   ContentSignalHeadersConfig,
 } from '../types.js';
+import { httpUrl, isLinkTarget } from './canonical-url.js';
 import { hasControlCharacters } from './sanitize.js';
 
 const CONTENT_SIGNAL_MARKER_START = '# BEGIN agentmarkup Content-Signal';
@@ -142,6 +143,15 @@ function normalizeMarkdownCanonicalEntries(
       continue;
     }
 
+    // The value stands between `<` and `>`: anything else could start a second link.
+    if (!isLinkTarget(canonicalUrl)) {
+      throw new Error(
+        `[agentmarkup/core] Invalid markdown canonical canonicalUrl ${JSON.stringify(
+          canonicalUrl
+        )}. Expected an absolute http(s) URL without spaces, quotes or angle brackets.`
+      );
+    }
+
     byPath.set(markdownPath, { markdownPath, canonicalUrl });
   }
 
@@ -278,7 +288,7 @@ function hasMatchingMarkdownCanonicalHeaders(
   const expectedByPath = new Map(
     entries.map((entry) => [
       entry.markdownPath,
-      generateMarkdownCanonicalHeaderValue(entry).toLowerCase(),
+      comparableLinkValue(generateMarkdownCanonicalHeaderValue(entry)),
     ])
   );
   const matchedPaths = new Set<string>();
@@ -303,7 +313,7 @@ function hasMatchingMarkdownCanonicalHeaders(
       currentPath &&
       expectedByPath.has(currentPath) &&
       /^Link:/i.test(trimmed) &&
-      trimmed.slice('Link:'.length).trim().toLowerCase() ===
+      comparableLinkValue(trimmed.slice('Link:'.length).trim()) ===
         expectedByPath.get(currentPath)
     ) {
       matchedPaths.add(currentPath);
@@ -311,6 +321,13 @@ function hasMatchingMarkdownCanonicalHeaders(
   }
 
   return matchedPaths.size === expectedByPath.size;
+}
+
+/** An authored rule can spell the same URL differently, for example without the slash after the host. */
+function comparableLinkValue(value: string): string {
+  return value
+    .replace(/^<([^<>]*)>/, (match, target: string) => `<${httpUrl(target) ?? target}>`)
+    .toLowerCase();
 }
 
 function ensureTrailingNewline(value: string): string {

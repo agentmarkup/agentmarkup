@@ -166,4 +166,53 @@ describe('Content-Signal headers', () => {
       ])
     ).toThrow(/Invalid markdown canonical markdownPath/);
   });
+
+  it.each([
+    'https://example.com/a>; rel="x", <https://evil.example/',
+    'https://example.com/a"b',
+    'https://example.com/a b',
+    'https://example.com/a\u00a0b',
+    'https://example.com/a\u2028b',
+    'https://example.com/a\u0085b',
+    'https://a"/x',
+    'https://user:pw@example.com/a',
+    'javascript:alert(1)',
+    '//evil.example/x',
+    '/relative',
+    'example.com',
+  ])('SEC-05: the header writer refuses a target that is no plain http(s) URL: %j', (canonicalUrl) => {
+    const entries = [{ markdownPath: '/a.md', canonicalUrl }];
+    const message = /Invalid markdown canonical canonicalUrl/;
+    expect(() => generateMarkdownCanonicalHeaders(entries)).toThrow(message);
+    expect(() => patchMarkdownCanonicalHeaders(null, entries)).toThrow(message);
+    expect(() =>
+      patchHeadersFile(null, { enabled: false }, { markdownCanonicalEntries: entries })
+    ).toThrow(message);
+  });
+
+  it('SEC-05: the header writer keeps an accepted target as given', () => {
+    const headers = generateMarkdownCanonicalHeaders([
+      { markdownPath: '/a.md', canonicalUrl: 'https://example.com' },
+      { markdownPath: '/b.md', canonicalUrl: 'https://example.com/a,b;c?d=1&e=(2)' },
+    ]);
+    expect(headers).toContain('Link: <https://example.com>; rel="canonical"');
+    expect(headers).toContain('Link: <https://example.com/a,b;c?d=1&e=(2)>; rel="canonical"');
+  });
+
+  it('SEC-05: an authored rule with the same URL in another spelling still counts as present', () => {
+    const existing = [
+      '/index.md',
+      '  Link: <https://example.com>; rel="canonical"',
+      '',
+      '/a.md',
+      '  Link: <https://example.com/caf\u00e9>; rel="canonical"',
+      '',
+    ].join('\n');
+    expect(
+      patchMarkdownCanonicalHeaders(existing, [
+        { markdownPath: '/index.md', canonicalUrl: 'https://example.com/' },
+        { markdownPath: '/a.md', canonicalUrl: 'https://example.com/caf%C3%A9' },
+      ])
+    ).toBe(existing);
+  });
 });

@@ -634,6 +634,24 @@ describe('agentmarkup integration', () => {
     expect(headers).not.toContain('Content-Signal:');
   });
 
+  it('SEC-05: a hostile canonical in a built page gives one clean Link line', async () => {
+    const root = await createFixture({
+      'index.html':
+        '<!doctype html><html><head><title>Home</title><link rel="canonical" href="https://example.com/a&gt;; rel=&quot;preload&quot;, &lt;https://evil.example/x"></head><body><main><p>Page text.</p></main></body></html>',
+    });
+
+    await buildFixture(
+      root,
+      { site: 'https://example.com', name: 'Example', markdownPages: { enabled: true } },
+      ['index.html']
+    );
+
+    const headers = await readDistFile(root, '_headers');
+    expect(headers.split('\n').filter((line) => line.includes('Link:'))).toEqual([
+      '  Link: <https://example.com/a%3E;%20rel=%22preload%22,%20%3Chttps://evil.example/x>; rel="canonical"',
+    ]);
+  });
+
   it.each(['public', 'bundle'])('merges both blocks into _headers from the %s', async (source) => {
     const authored = '/assets/*\n  Cache-Control: public, max-age=31536000, immutable\n';
     const root = await createFixture({

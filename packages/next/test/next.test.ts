@@ -558,6 +558,27 @@ describe('@agentmarkup/next', () => {
     expect(robotsTxt).toContain('User-agent: ClaudeBot');
   });
 
+  it('SEC-05: a hostile canonical in a built page gives one clean Link line', async () => {
+    const root = await createFixture({
+      'out/index.html':
+        '<html><head><title>Home</title><link rel="canonical" href="https://example.com/a&gt;; rel=&quot;preload&quot;, &lt;https://evil.example/x"></head><body><main><p>Page text.</p></main></body></html>',
+    });
+
+    await processNextBuildOutput(
+      { site: 'https://example.com', name: 'Example', markdownPages: { enabled: true } },
+      {
+        projectDir: root,
+        nextConfig: { output: 'export' },
+        outputs: { staticFiles: [{ filePath: join(root, 'out', 'index.html'), pathname: '/' }] },
+      }
+    );
+
+    const headers = await readFile(join(root, 'out', '_headers'), 'utf8');
+    expect(headers.split('\n').filter((line) => line.includes('Link:'))).toEqual([
+      '  Link: <https://example.com/a%3E;%20rel=%22preload%22,%20%3Chttps://evil.example/x>; rel="canonical"',
+    ]);
+  });
+
   it('preserves existing machine-readable files unless replacement is enabled', async () => {
     const root = await createFixture({
       'out/index.html': '<html><head><title>Home</title></head><body><main><h1>Home</h1><p>Welcome.</p></main></body></html>',

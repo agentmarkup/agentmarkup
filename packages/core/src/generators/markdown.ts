@@ -1,6 +1,7 @@
 import { markdownHrefForPagePath } from '../html.js';
 import { escapeAttribute } from '../alternate-links.js';
 import { scanHtml } from '../html-tokens.js';
+import { httpUrl, pageUrl } from './canonical-url.js';
 import { collapseLine, decodeReferences, encodeUrl, escapeProse } from './markdown-text.js';
 import { ElementStack, findEndless, isAriaHidden, lacksDoctype, type Attributes, type OpenElement, type PageFacts } from './markdown-elements.js';
 import { renderMarkdown, type Range } from './markdown-walker.js';
@@ -57,7 +58,7 @@ export function generatePageMarkdown(options: PageMarkdownOptions): string {
 
   if (sourceUrl) {
     lines.push('');
-    lines.push(`Source: ${encodeUrl(collapseLine(sourceUrl).trim())}`);
+    lines.push(`Source: ${sourceLineUrl(sourceUrl)}`);
   }
 
   const body = stripDuplicateTitle(renderContent(options.html, outline), title);
@@ -68,6 +69,12 @@ export function generatePageMarkdown(options: PageMarkdownOptions): string {
 
   const output = escapeFrontMatter(lines.join('\n').trim());
   return output ? `${output}\n` : '';
+}
+
+/** The host stays as the URL parser wrote it: the brackets of an IPv6 address are part of it. */
+function sourceLineUrl(sourceUrl: string): string {
+  const { origin } = new URL(sourceUrl);
+  return origin + encodeUrl(sourceUrl.slice(origin.length));
 }
 
 /**
@@ -89,6 +96,10 @@ export function generateMarkdownAlternateLink(pagePath: string, basePath = ''): 
   )}" title="Markdown version of this page" />`;
 }
 
+/**
+ * The first authored canonical that is an absolute http(s) URL, on any origin, else the
+ * URL of the page under the configured site. Always in the form the URL parser writes.
+ */
 export function resolveMarkdownCanonicalUrl(
   options: PageMarkdownOptions,
   metadata: HeadMetadata = scanPage(options.html.slice(0, MAX_PAGE_LENGTH))
@@ -101,8 +112,7 @@ export function resolveMarkdownCanonicalUrl(
     return null;
   }
 
-  const base = options.siteUrl.replace(/\/$/, '');
-  return options.pagePath === '/' ? `${base}/` : `${base}${options.pagePath}`;
+  return pageUrl(options.siteUrl, options.pagePath);
 }
 
 /** Tracks the range of the first element of a name, same-name nesting honoured. */
@@ -248,10 +258,7 @@ function canonicalHref(attrs: Record<string, string>): string | null {
     return null;
   }
 
-  const href = decodeReferences(attrs.href ?? '', 'literal').trim();
-  // A control character would add lines to the preamble, and no real URL has one.
-  // eslint-disable-next-line no-control-regex
-  return href && !/[\u0000-\u001f\u007f]/.test(href) ? href : null;
+  return httpUrl(decodeReferences(attrs.href ?? '', 'literal'));
 }
 
 function renderContent(html: string, outline: PageOutline): string {

@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { checkStaticOutputWithoutConfig, listStaticPages } from '../src/node.js';
+import { checkStaticOutputWithoutConfig, listStaticPages, processStaticOutput } from '../src/node.js';
 import { validateLlmsTxtLocalLinks } from '../src/validation/llms-txt.js';
 import { validateRobotsTxtSyntax } from '../src/validation/robots.js';
 
@@ -118,5 +118,25 @@ describe('listStaticPages', () => {
       { file: 'index.html', pagePath: '/', title: 'Home', description: 'A site', siteName: 'Name' },
       { ...blank, file: 'z.html', pagePath: '/z', title: 'From & heading' },
     ]);
+  });
+});
+
+describe('processStaticOutput', () => {
+  it('SEC-05: a hostile canonical in a built page gives one clean Link line', async () => {
+    const root = await site({
+      'index.html':
+        '<head><link rel="canonical" href="https://example.com/a&gt;; rel=&quot;preload&quot;, &lt;https://evil.example/x"></head><main><p>Page text.</p></main>',
+      'u/a b.html': '<head><link rel="canonical" href="javascript:alert(1)"></head><main><p>Page text.</p></main>',
+    });
+    await processStaticOutput(
+      { site: 'https://example.com', name: 'Example', markdownPages: { enabled: true } },
+      { outDir: root, mode: 'generate' }
+    );
+    const headers = await readFile(join(root, '_headers'), 'utf8');
+    expect(headers.split('\n').filter((line) => line.includes('Link:'))).toEqual([
+      '  Link: <https://example.com/a%3E;%20rel=%22preload%22,%20%3Chttps://evil.example/x>; rel="canonical"',
+      '  Link: <https://example.com/u/a%20b>; rel="canonical"',
+    ]);
+    expect(await readFile(join(root, 'u/a b.md'), 'utf8')).toBe('Source: https://example.com/u/a%20b\n\nPage text.\n');
   });
 });
