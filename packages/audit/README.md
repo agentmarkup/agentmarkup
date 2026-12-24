@@ -16,7 +16,7 @@ npx @agentmarkup/audit https://example.com
 # JSON for CI / league tables
 npx @agentmarkup/audit https://example.com --json
 
-# custom per-request timeout
+# custom timeout per resource
 npx @agentmarkup/audit example.com --timeout 15000
 
 # add the 0-100 agent-readiness score
@@ -27,13 +27,16 @@ npx @agentmarkup/audit https://example.com --score
 | --- | --- |
 | `--json` | Output the full report as JSON (for CI / league tables) |
 | `--score` | Add the deterministic 0-100 agent-readiness score ([published formula](https://agentmarkup.dev/score/)) |
-| `--timeout <ms>` | Per-request timeout in milliseconds (default `10000`) |
+| `--timeout <ms>` | Timeout for one resource, redirects included, in milliseconds (default `10000`) |
+| `--deadline <ms>` | Total time budget for the page and resource requests in milliseconds (default `60000`) |
 | `--version` | Print the version |
 | `--help` | Show the help text |
 
 Pass one public HTTP or HTTPS URL. Bare domains default to `https://`. The page audit checks the path you supply. The optional score starts at the site root.
 
-The command exits with `0` for passes and warnings, `1` for any error-level finding, and `2` for usage errors. A page that could not be fetched is a warning, with two exceptions that are errors: a 404 or 410, and a host name that resolves to a non-public address. Invalid targets, extra URLs, unknown flags and invalid timeouts stop the command before any requests.
+The command exits with `0` for passes and warnings, `1` for any error-level finding, and `2` for usage errors. A page that could not be fetched is a warning, with two exceptions that are errors: a 404 or 410, and a host name that resolves to a non-public address. Invalid targets, extra URLs, unknown flags and invalid timeouts or deadlines stop the command before any requests.
+
+When the `--deadline` budget runs out, the audit stops making requests and reports what it has. The text report says so, and `--json` adds `"deadlineExceeded": true`: findings that depend on the missing requests are not conclusive. The exit code still reflects error-level findings only, so a CI gate should also check that field. The `--score` pass has its own 25 s limit on top.
 
 An HTTP 404 or 410 on the **requested page** is an error. The separate probe of a deliberately missing path expects a 404 or 410.
 

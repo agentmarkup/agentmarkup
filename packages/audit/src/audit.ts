@@ -17,10 +17,24 @@ import { evaluateSiteChecks, scoreChecks, type ScoreReport } from '@agentmarkup/
 import { collectSiteEvidence, HOST_REFUSAL_REASONS, type CollectOptions } from './collect.js';
 import { countByLevel, worstLevel, type AuditFinding } from './findings.js';
 import { declaresSitemap, trimTrailingSlashes } from './linear-scan.js';
-import { safeFetch, type FetchResult, type HostResolver } from './net.js';
+import { raceAbort, safeFetch, type FetchOptions, type FetchResult, type HostResolver } from './net.js';
+
+/** Default of `AuditOptions.deadlineMs`. */
+export const DEFAULT_AUDIT_DEADLINE_MS = 60_000;
+
+/** `setTimeout` fires at once for a longer delay. */
+const MAX_TIMER_MS = 2 ** 31 - 1;
 
 export interface AuditOptions {
+  /** Limit for one request, redirects included. */
   timeoutMs?: number;
+  /**
+   * Time budget for all page and resource requests of one `audit()` call
+   * (default 60000). Requests still open or not yet made when it ends report
+   * `deadline-exceeded`. It cannot be switched off. The `score` pass keeps its
+   * own deadline (`collect.deadlineMs`) on top.
+   */
+  deadlineMs?: number;
   /** Injected for tests; defaults to the guarded `safeFetch`. */
   fetchImpl?: typeof safeFetch;
   /** Resolves host names for the address check of `safeFetch` and of the score collector. */
@@ -49,6 +63,8 @@ export interface AuditReport {
     passed: number;
     worst: 'pass' | 'warn' | 'error';
   };
+  /** Present only when the run deadline cut requests: findings that depend on them are not conclusive. */
+  deadlineExceeded?: true;
   /** Present with the `score` option: the published-formula score report. */
   score?: ScoreReport;
 }
@@ -104,27 +120,59 @@ function notFetched(url: string): FetchResult {
   };
 }
 
+/** A path no real route should claim, used to observe not-found handling. */
+const SOFT_404_PROBE_PATH =
+  '/agentmarkup-probe-404-does-not-exist-9f3a2c';
+
 /**
  * Audit a live URL. Fetches the page as a browser control and as each AI
  * crawler user-agent, plus robots.txt and llms.txt, then runs the analyzers.
  * `fetchedAt` is injected by the caller so the core stays deterministic/testable.
  */
-/** A path no real route should claim, used to observe not-found handling. */
-const SOFT_404_PROBE_PATH =
-  '/agentmarkup-probe-404-does-not-exist-9f3a2c';
-
 export async function audit(
   targetUrl: string,
   options: AuditOptions & { fetchedAt: string }
 ): Promise<AuditReport> {
+  const deadlineMs = options.deadlineMs ?? DEFAULT_AUDIT_DEADLINE_MS;
+  if (!Number.isFinite(deadlineMs) || deadlineMs <= 0) {
+    throw new RangeError('deadlineMs must be a positive number of milliseconds');
+  }
+  const run = new AbortController();
+  const timer = setTimeout(() => run.abort(), Math.min(deadlineMs, MAX_TIMER_MS));
+  try {
+    return await runAudit(targetUrl, options, run.signal);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function runAudit(
+  targetUrl: string,
+  options: AuditOptions & { fetchedAt: string },
+  deadline: AbortSignal
+): Promise<AuditReport> {
   const doFetch = options.fetchImpl ?? safeFetch;
   const { timeoutMs, resolveHost } = options;
+  let deadlineExceeded = false;
+
+  // Every request goes through here. The race also ends an injected fetch that ignores the signal.
+  const fetchOne = async (url: string, request: FetchOptions): Promise<FetchResult> => {
+    if (!deadline.aborted) {
+      try {
+        const pending = doFetch(url, { ...request, timeoutMs, resolveHost, signal: deadline });
+        return await raceAbort(pending, deadline);
+      } catch (error) {
+        if (!deadline.aborted) throw error;
+      }
+    }
+    deadlineExceeded = true;
+    return { ...notFetched(url), error: 'deadline-exceeded' };
+  };
+
   const origin = originOf(targetUrl);
 
-  const control: FetchResult = await doFetch(targetUrl, {
+  const control: FetchResult = await fetchOne(targetUrl, {
     userAgent: BROWSER_CONTROL.ua,
-    timeoutMs,
-    resolveHost,
     readBody: true,
   });
 
@@ -132,35 +180,27 @@ export async function audit(
   for (const agent of CRAWLER_AGENTS) {
     // Read the full body (same cap as the control) so the crawler-vs-browser
     // content differential is a fair comparison rather than a truncation artifact.
-    const result = await doFetch(targetUrl, {
+    const result = await fetchOne(targetUrl, {
       userAgent: agent.ua,
-      timeoutMs,
-      resolveHost,
       readBody: true,
     });
     probes.push({ agent, result });
   }
 
-  const robots = await doFetch(`${origin}/robots.txt`, {
+  const robots = await fetchOne(`${origin}/robots.txt`, {
     userAgent: BROWSER_CONTROL.ua,
-    timeoutMs,
-    resolveHost,
     readBody: true,
     maxBytes: 256 * 1024,
   });
-  const llms = await doFetch(`${origin}/llms.txt`, {
+  const llms = await fetchOne(`${origin}/llms.txt`, {
     userAgent: BROWSER_CONTROL.ua,
-    timeoutMs,
-    resolveHost,
     readBody: true,
     maxBytes: 1024 * 1024,
   });
 
   const fetchSitemap = (path: string): Promise<FetchResult> =>
-    doFetch(`${origin}${path}`, {
+    fetchOne(`${origin}${path}`, {
       userAgent: BROWSER_CONTROL.ua,
-      timeoutMs,
-      resolveHost,
       readBody: true,
       maxBytes: 1024 * 1024,
     });
@@ -181,20 +221,16 @@ export async function audit(
   // One extra request, to a path no real site would route. The suffix is fixed
   // rather than random so a run is reproducible and cacheable; it is long and
   // specific enough that a collision with a real route is not a real risk.
-  const notFoundProbe = await doFetch(`${origin}${SOFT_404_PROBE_PATH}`, {
+  const notFoundProbe = await fetchOne(`${origin}${SOFT_404_PROBE_PATH}`, {
     userAgent: BROWSER_CONTROL.ua,
-    timeoutMs,
-    resolveHost,
     readBody: true,
     maxBytes: 1024 * 1024,
   });
 
   const mirrorUrl = markdownMirrorUrl(control.finalUrl || targetUrl);
   const mirror = mirrorUrl
-    ? await doFetch(mirrorUrl, {
+    ? await fetchOne(mirrorUrl, {
         userAgent: BROWSER_CONTROL.ua,
-        timeoutMs,
-        resolveHost,
         readBody: true,
         maxBytes: 1024 * 1024,
       })
@@ -227,6 +263,8 @@ export async function audit(
       worst: worstLevel(findings),
     },
   };
+
+  if (deadlineExceeded) report.deadlineExceeded = true;
 
   if (options.score) {
     const evidence = await collectSiteEvidence(targetUrl, {

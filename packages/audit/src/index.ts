@@ -1,4 +1,4 @@
-export { audit } from './audit.js';
+export { audit, DEFAULT_AUDIT_DEADLINE_MS } from './audit.js';
 export type { AuditOptions, AuditReport } from './audit.js';
 export { run } from './cli.js';
 export type { RunContext } from './cli.js';

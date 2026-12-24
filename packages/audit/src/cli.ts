@@ -12,7 +12,10 @@ Options:
   --json            Output the full report as JSON (for CI / league tables)
   --score           Add the deterministic 0-100 agent-readiness score
                     (published formula, https://agentmarkup.dev/score/)
-  --timeout <ms>    Per-request timeout in milliseconds (default 10000)
+  --timeout <ms>    Timeout for one resource, redirects included, in milliseconds
+                    (default 10000)
+  --deadline <ms>   Total time budget for the page and resource requests in
+                    milliseconds (default 60000)
   --version         Print version
   --help            Show this help
 
@@ -31,6 +34,15 @@ export interface RunContext {
   collect?: AuditOptions['collect'];
 }
 
+function parseMilliseconds(flag: string, value: string | undefined): number | undefined {
+  if (value === undefined) return undefined;
+  const ms = Number(value);
+  if (!Number.isFinite(ms) || ms <= 0) {
+    throw new Error(`${flag} expects a positive number of milliseconds`);
+  }
+  return ms;
+}
+
 function parseOptions(args: string[]) {
   const { values, positionals } = parseArgs({
     args,
@@ -39,21 +51,20 @@ function parseOptions(args: string[]) {
       json: { type: 'boolean' },
       score: { type: 'boolean' },
       timeout: { type: 'string' },
+      deadline: { type: 'string' },
     },
   });
   const target = positionals[0]?.trim();
   if (!target) throw new Error('missing <url>\n\n' + HELP);
   if (positionals.length !== 1) throw new Error('expected exactly one <url>');
 
-  const timeoutMs = values.timeout === undefined ? undefined : Number(values.timeout);
-  if (timeoutMs !== undefined && (!Number.isFinite(timeoutMs) || timeoutMs <= 0)) {
-    throw new Error('--timeout expects a positive number of milliseconds');
-  }
+  const timeoutMs = parseMilliseconds('--timeout', values.timeout);
+  const deadlineMs = parseMilliseconds('--deadline', values.deadline);
 
   // Apply the collector's public URL checks, keeping the path for the page audit.
   normalizeTargetUrl(target);
   const url = /^https?:\/\//i.test(target) ? target : `https://${target}`;
-  return { url, timeoutMs, json: values.json, score: values.score };
+  return { url, timeoutMs, deadlineMs, json: values.json, score: values.score };
 }
 
 export async function run(argv: string[], ctx: RunContext): Promise<number> {
@@ -78,11 +89,12 @@ export async function run(argv: string[], ctx: RunContext): Promise<number> {
     err(`agentmarkup-audit: ${message.split('\n').map(sanitizeForTerminal).join('\n')}\n`);
     return 2;
   }
-  const { url, timeoutMs, json, score } = options;
+  const { url, timeoutMs, deadlineMs, json, score } = options;
   const fetchedAt = (ctx.now ?? (() => new Date().toISOString()))();
 
   const report = await audit(url, {
     timeoutMs,
+    deadlineMs,
     fetchedAt,
     score,
     ...(ctx.collect ? { collect: ctx.collect } : {}),

@@ -19,12 +19,15 @@ const MAX_REDIRECTS = 5;
 
 export interface FetchOptions {
   userAgent: string;
+  /** Limit for the whole call: address checks, every redirect hop and the body. */
   timeoutMs?: number;
   maxBytes?: number;
   /** Read and return the response body (default true). */
   readBody?: boolean;
   /** Resolves each hop's host name for the address check; defaults to `systemResolver`. */
   resolveHost?: HostResolver;
+  /** Ends the call early with the error `deadline-exceeded`, e.g. the deadline of a run. */
+  signal?: AbortSignal;
 }
 
 /** `FetchResult.error` for a host name that resolves to an address that is not public. */
@@ -220,7 +223,7 @@ export function isFetchableUrl(url: URL): boolean {
 }
 
 /** Settles like `promise`, or rejects with an `AbortError` once `signal` aborts. */
-function raceAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+export function raceAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const onAbort = () => {
       const error = new Error('This operation was aborted');
@@ -296,18 +299,13 @@ async function readBounded(
 
 /**
  * Fetch a URL with a spoofed user-agent, manual redirects re-checked per hop
- * (see the file header for what the check covers), a timeout per hop, and a size
- * bound.
+ * (see the file header for what the check covers), one timeout for the whole
+ * call, and a size bound.
  */
 export async function safeFetch(
   targetUrl: string,
   options: FetchOptions
 ): Promise<FetchResult> {
-  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-  const maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES;
-  const readBody = options.readBody ?? true;
-  const resolveHost = options.resolveHost ?? systemResolver;
-
   const base: FetchResult = {
     requestedUrl: targetUrl,
     finalUrl: targetUrl,
@@ -327,14 +325,39 @@ export async function safeFetch(
     return { ...base, error: 'invalid-url' };
   }
 
+  const outer = options.signal;
+  if (outer?.aborted) return { ...base, error: 'deadline-exceeded' };
+  // The abort reason is the error the result reports.
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort('timeout'), options.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+  const onOuterAbort = () => controller.abort('deadline-exceeded');
+  outer?.addEventListener('abort', onOuterAbort, { once: true });
+  try {
+    return await followRedirects(currentUrl, base, options, controller.signal);
+  } finally {
+    clearTimeout(timer);
+    outer?.removeEventListener('abort', onOuterAbort);
+  }
+}
+
+/** The hops of one `safeFetch` call. `signal` ends every wait, also in a transport that ignores it. */
+async function followRedirects(
+  startUrl: string,
+  base: FetchResult,
+  options: FetchOptions,
+  signal: AbortSignal
+): Promise<FetchResult> {
+  const maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES;
+  const readBody = options.readBody ?? true;
+  const resolveHost = options.resolveHost ?? systemResolver;
+
+  let currentUrl = startUrl;
   // The redirect answer that led to the current hop: a refused hop reports it.
   let redirect: Pick<FetchResult, 'finalUrl' | 'status' | 'headers' | 'redirects'> | null = null;
 
   for (let hop = 0; hop < MAX_REDIRECTS; hop += 1) {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
-      const verdict = await checkHopTarget(new URL(currentUrl), resolveHost, controller.signal);
+      const verdict = await checkHopTarget(new URL(currentUrl), resolveHost, signal);
       if (verdict === 'blocked') {
         return { ...base, ...redirect, blocked: true, error: 'blocked-by-ssrf-rules' };
       }
@@ -344,15 +367,16 @@ export async function safeFetch(
       if (verdict === 'dns-error') {
         return { ...base, finalUrl: currentUrl, redirects: hop, error: 'network-error' };
       }
-      const response = await fetch(currentUrl, {
+      const request = fetch(currentUrl, {
         redirect: 'manual',
-        signal: controller.signal,
+        signal,
         headers: {
           'user-agent': options.userAgent,
           accept:
             'text/html,text/plain,application/xml,application/json;q=0.9,*/*;q=0.1',
         },
       });
+      const response = await raceAbort(request, signal);
 
       const headers: Record<string, string> = {};
       response.headers.forEach((value, key) => {
@@ -405,7 +429,7 @@ export async function safeFetch(
       let body: string | null = null;
       let bodyBytes = 0;
       if (readBody) {
-        const read = await readBounded(response, maxBytes);
+        const read = await raceAbort(readBounded(response, maxBytes), signal);
         body = read.text;
         bodyBytes = read.bytes;
       } else {
@@ -413,7 +437,7 @@ export async function safeFetch(
       }
 
       return {
-        requestedUrl: targetUrl,
+        requestedUrl: base.requestedUrl,
         finalUrl: currentUrl,
         status: response.status,
         ok: response.ok,
@@ -423,16 +447,13 @@ export async function safeFetch(
         redirects: hop,
         blocked: false,
       };
-    } catch (error) {
-      const aborted = error instanceof Error && error.name === 'AbortError';
+    } catch {
       return {
         ...base,
         finalUrl: currentUrl,
         redirects: hop,
-        error: aborted ? 'timeout' : 'network-error',
+        error: signal.aborted ? String(signal.reason) : 'network-error',
       };
-    } finally {
-      clearTimeout(timer);
     }
   }
 

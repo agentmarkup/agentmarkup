@@ -69,6 +69,11 @@ export function renderText(report: AuditReport): string {
         ? `${YELLOW}${t(warn)} warning(s)${RESET}`
         : `${GREEN}all clear${RESET}`;
   lines.push(`  ${BOLD}${t(passed)}/${t(checks)} checks passed${RESET} — ${headline}`);
+  if (report.deadlineExceeded) {
+    lines.push(
+      `  ${GLYPH.warn} run deadline reached: some requests were not completed, findings that depend on them are not conclusive`
+    );
+  }
   lines.push('');
   if (report.score) {
     lines.push(...renderScoreLines(report.score));
