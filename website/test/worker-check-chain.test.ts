@@ -1303,3 +1303,38 @@ describe('SEC-01: the submitted URL stays with its caller', () => {
     ])
   })
 })
+
+describe('WRK-ERRTEXT: a storage error stays on the server', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  it('WRK-ERRTEXT: a failed history write reports a fixed reason to the caller and to the next caller from the cache', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    installSite()
+    const freshWorker = await loadWorker()
+    const d1Text = 'D1_ERROR: MARKER_B no such column'
+    const db = storingD1({ failOn: (sql) => (sql.includes('INSERT INTO checker_checks') ? d1Text : null) })
+    const responses: Array<{ status: number; text: string }> = []
+    for (const ip of ['198.51.100.1', '203.0.113.2']) {
+      const response = await freshWorker.fetch(apiRequest('/api/check?url=example.com', { ip }), { CHECKS_DB: db })
+      responses.push({ status: response.status, text: await response.text() })
+    }
+    const [first, second] = responses.map(({ text }) => JSON.parse(text) as CheckPayload)
+
+    // Soft: one run shows every place the text reaches.
+    for (const { status, text } of responses) {
+      expect.soft(status).toBe(200)
+      expect.soft(text).not.toMatch(/MARKER|D1_ERROR/)
+    }
+    expect.soft(db.dump()).not.toMatch(/MARKER|D1_ERROR/)
+    expect(first.storage).toEqual({ persisted: false, reason: 'database-write-failed' })
+    expect(second.cache.hit).toBe(true)
+    expect(second.storage).toEqual(first.storage)
+    expect(errorSpy).toHaveBeenCalledWith(
+      'checker history write failed',
+      expect.objectContaining({ message: d1Text })
+    )
+  })
+})

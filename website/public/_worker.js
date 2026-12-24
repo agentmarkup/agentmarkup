@@ -757,12 +757,17 @@ async function handleSecurityScanRequest(request, url, env, checkStartTime) {
 
     return json(responseBody, 200, rateLimitHeaders(protection.metadata));
   } catch (error) {
+    // Same rule as handleCheckRequest: only a rejected input is the caller's
+    // fault, and internal error text goes to the log, never into the answer.
+    if (error instanceof InvalidUrlError) {
+      return jsonError('invalid_request', error.message, 400);
+    }
+
+    console.error('security scan request failed', error);
     return jsonError(
-      'invalid_request',
-      error instanceof Error
-        ? error.message
-        : 'Enter a public http:// or https:// website URL.',
-      400
+      'checker_error',
+      'The checker hit an internal error. Try again in a moment.',
+      500
     );
   }
 }
@@ -1387,9 +1392,11 @@ async function persistCheckedUrl(env, payload, budget) {
       binding: 'CHECKS_DB',
     };
   } catch (error) {
+    // This object is returned to the caller and cached for others: no error text.
+    console.error('checker history write failed', error);
     return {
       persisted: false,
-      reason: error instanceof Error ? error.message : 'database-write-failed',
+      reason: 'database-write-failed',
     };
   }
 }
