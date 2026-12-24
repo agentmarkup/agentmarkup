@@ -222,6 +222,10 @@ export default {
       if (!['GET', 'POST'].includes(request.method)) {
         return jsonError('method_not_allowed', 'Method not allowed. Use GET or POST.', 405);
       }
+      // A check spends the visitor's quota, so another site must not trigger one.
+      if (isCrossSiteBrowserRequest(request)) {
+        return jsonError('cross_site_forbidden', 'Cross-site requests are not allowed.', 403);
+      }
 
       return handleCheckRequest(request, url, env, Date.now());
     }
@@ -2678,6 +2682,21 @@ function clampInteger(value, min, max, fallback) {
  * being refused. `ratelimit-policy` states the quota and window; `ratelimit-*`
  * report the caller's current position.
  */
+/**
+ * True when a browser says another origin started the request. Only `same-origin`
+ * and `none` (address bar, bookmark) pass; clients that are not browsers send no
+ * Sec-Fetch-Site and are not affected.
+ */
+function isCrossSiteBrowserRequest(request) {
+  const fetchSite = request.headers.get('sec-fetch-site');
+  if (fetchSite === null) {
+    return false;
+  }
+
+  const value = fetchSite.trim().toLowerCase();
+  return value !== 'same-origin' && value !== 'none';
+}
+
 /**
  * Maps both the versioned and unversioned forms of an API path to a route name.
  * `/api/check` and `/api/v1/check` are the same endpoint; the versioned form is

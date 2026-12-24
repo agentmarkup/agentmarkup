@@ -4,6 +4,7 @@ import {
   apiRequest,
   installSite,
   loadWorker,
+  nextClientIp,
   storingD1,
   tally,
   type WorkerModule,
@@ -362,5 +363,104 @@ describe('SEC-04: the rate limit fails closed', () => {
     expect(challenged.status).toBe(403)
     expect(await challenged.json()).toMatchObject({ code: 'verification_required', turnstileRequired: true })
     expect(calls).toEqual([])
+  })
+})
+
+describe('SEC-03: cross-site browser requests cannot spend the visitor quota', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  const checkPaths = ['/api/check', '/api/v1/check', '/api/check/', '/API/V1/CHECK']
+
+  it('SEC-03: cross-site and same-site browser requests to the check route are refused before any quota or fetch', async () => {
+    const calls = installSite()
+    const worker = await loadWorker()
+    const db = storingD1()
+    const contexts: Record<string, string>[] = [
+      { 'sec-fetch-mode': 'no-cors', 'sec-fetch-dest': 'image' },
+      { 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document', 'sec-fetch-user': '?1' },
+    ]
+    const accepted: string[] = []
+    for (const path of checkPaths) {
+      for (const site of ['cross-site', 'same-site', 'Cross-Site', ' cross-site ', 'bogus', '']) {
+        for (const context of contexts) {
+          for (const method of ['GET', 'POST']) {
+            const options = { ip: nextClientIp(), headers: { ...context, 'sec-fetch-site': site } }
+            const response = await worker.fetch(
+              method === 'GET'
+                ? apiRequest(`${path}?url=example.com`, options)
+                : apiRequest(path, { ...options, body: { url: 'example.com' } }),
+              { CHECKS_DB: db }
+            )
+            const { code } = (await response.json()) as { code?: string }
+            if (response.status !== 403 || code !== 'cross_site_forbidden') {
+              accepted.push(`${method} ${path} "${site}" ${context['sec-fetch-mode']}: ${response.status}`)
+            }
+          }
+        }
+      }
+    }
+
+    expect(accepted).toEqual([])
+    expect(eventRows(db)).toHaveLength(0)
+    expect(calls).toHaveLength(0)
+  })
+
+  it('SEC-03: requests without Sec-Fetch-Site, same-origin and none still run', async () => {
+    installSite()
+    const worker = await loadWorker()
+    const db = storingD1()
+    const allowed: Record<string, string>[] = [
+      {},
+      { 'sec-fetch-site': 'same-origin' },
+      { 'sec-fetch-site': 'none' },
+      { origin: 'https://other.example' },
+    ]
+    const responses: Response[] = []
+    for (const headers of allowed) {
+      const ip = nextClientIp()
+      responses.push(
+        await worker.fetch(apiRequest('/api/v1/check?url=example.com', { ip, headers }), { CHECKS_DB: db }),
+        await worker.fetch(apiRequest('/api/v1/check', { ip, headers, body: { url: 'example.com' } }), {
+          CHECKS_DB: db,
+        })
+      )
+    }
+
+    expect(tally(responses)).toEqual({ 200: 8 })
+  })
+
+  it('SEC-03: a cross-site POST with a large body is refused with 403 and the body is not read', async () => {
+    const calls = installSite()
+    const worker = await loadWorker()
+    const chunk = new Uint8Array(64 * 1024).fill(97)
+    let pulled = 0
+    const body = new ReadableStream<Uint8Array>(
+      {
+        pull(controller) {
+          if (pulled >= 1024 * 1024) {
+            controller.close()
+            return
+          }
+          pulled += chunk.byteLength
+          controller.enqueue(chunk)
+        },
+      },
+      { highWaterMark: 0 }
+    )
+    const init: RequestInit & { duplex: 'half' } = {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'sec-fetch-site': 'cross-site' },
+      body,
+      duplex: 'half',
+    }
+    const response = await worker.fetch(new Request('https://agentmarkup.dev/api/check', init), {
+      CHECKS_DB: storingD1(),
+    })
+
+    expect({ status: response.status, pulled }).toEqual({ status: 403, pulled: 0 })
+    expect(calls).toHaveLength(0)
   })
 })

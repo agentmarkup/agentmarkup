@@ -112,7 +112,7 @@
             }
           },
           "403": {
-            "description": "Repeated requests from this IP require a Cloudflare Turnstile token. Solve the challenge with the returned site key and retry the POST form with `turnstileToken`.",
+            "description": "Either repeated requests from this IP require a Cloudflare Turnstile token (code `verification_required`): solve the challenge with the returned site key and retry the POST form with `turnstileToken`. Or a cross-site browser request was rejected (code `cross_site_forbidden`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -288,7 +288,7 @@
             }
           },
           "403": {
-            "description": "Repeated requests from this IP require a Cloudflare Turnstile token. Solve the challenge with the returned site key and retry the POST form with `turnstileToken`.",
+            "description": "Either repeated requests from this IP require a Cloudflare Turnstile token (code `verification_required`): solve the challenge with the returned site key and retry the POST form with `turnstileToken`. Or a cross-site browser request was rejected (code `cross_site_forbidden`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -471,7 +471,7 @@
             }
           },
           "403": {
-            "description": "Repeated requests from this IP require a Cloudflare Turnstile token. Solve the challenge with the returned site key and retry the POST form with `turnstileToken`.",
+            "description": "Either repeated requests from this IP require a Cloudflare Turnstile token (code `verification_required`): solve the challenge with the returned site key and retry the POST form with `turnstileToken`. Or a cross-site browser request was rejected (code `cross_site_forbidden`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -647,7 +647,7 @@
             }
           },
           "403": {
-            "description": "Repeated requests from this IP require a Cloudflare Turnstile token. Solve the challenge with the returned site key and retry the POST form with `turnstileToken`.",
+            "description": "Either repeated requests from this IP require a Cloudflare Turnstile token (code `verification_required`): solve the challenge with the returned site key and retry the POST form with `turnstileToken`. Or a cross-site browser request was rejected (code `cross_site_forbidden`).",
             "content": {
               "application/json": {
                 "schema": {
