@@ -127,6 +127,19 @@ const FALLBACK_MAX_TRACKED_CLIENTS = 1000;
 // A bound but failing CHECKS_DB refuses checks; its schema batch is retried after this.
 const CHECKS_SCHEMA_RETRY_MS = 30 * 1000;
 const STORAGE_RETRY_AFTER_SECONDS = 60;
+// Names under these suffixes (and the bare suffix) belong to private networks.
+const BLOCKED_HOST_SUFFIXES = [
+  'localhost',
+  'local',
+  'internal',
+  'home.arpa',
+  'lan',
+  'home',
+  'corp',
+  'localdomain',
+  'intranet',
+  'svc',
+];
 const TARGET_CACHE_TTL_MS = 3 * 60 * 1000;
 // D1 rejects a single bound string/blob above its per-value limit with
 // SQLITE_TOOBIG. Skip caching responses whose serialized payload exceeds this
@@ -1496,14 +1509,22 @@ async function hashClientIp(ipAddress) {
 }
 
 function isBlockedHostname(hostname) {
-  const lower = hostname.toLowerCase();
-
-  if (
-    lower === 'localhost' ||
-    lower.endsWith('.localhost') ||
-    lower.endsWith('.local')
-  ) {
+  // No resolvable name is longer than 255 characters. The cap also keeps the
+  // trailing-dot match below cheap on a hostile name made of dots.
+  const name = String(hostname ?? '');
+  if (name.length > 255) {
     return true;
+  }
+
+  // A trailing root dot names the same host: "localhost." is localhost.
+  const lower = name.toLowerCase().replace(/\.+$/, '');
+  if (!lower) {
+    return true;
+  }
+
+  if (lower.startsWith('[') || lower.includes(':')) {
+    const ipv6 = parseIpv6(lower.replace(/^\[|\]$/g, ''));
+    return ipv6 ? isBlockedIpv6(ipv6) : true;
   }
 
   // WHATWG URL canonicalizes decimal/hex/octal IPv4 (e.g. 2130706433, 0x7f000001)
@@ -1513,9 +1534,16 @@ function isBlockedHostname(hostname) {
     return isBlockedIpv4(ipv4);
   }
 
-  const ipv6 = parseIpv6(lower.replace(/^\[|\]$/g, ''));
-  if (ipv6) {
-    return isBlockedIpv6(ipv6);
+  // Single-label names resolve only on a local network, and a numeric last
+  // label is an IPv4 spelling the parser above did not accept.
+  const labels = lower.split('.');
+  if (labels.length < 2 || /^(?:\d+|0x[0-9a-f]*)$/.test(labels[labels.length - 1])) {
+    return true;
+  }
+
+  // Best effort: private suffixes in common use, not a complete list.
+  if (BLOCKED_HOST_SUFFIXES.some((suffix) => lower === suffix || lower.endsWith(`.${suffix}`))) {
+    return true;
   }
 
   // Note: a public hostname that resolves to a private address (DNS rebinding)
@@ -1534,7 +1562,7 @@ function parseIpv4(value) {
 }
 
 function isBlockedIpv4(octets) {
-  const [first, second] = octets;
+  const [first, second, third] = octets;
   return (
     first === 0 || // 0.0.0.0/8 (includes 0.0.0.0)
     first === 10 || // 10.0.0.0/8
@@ -1542,7 +1570,13 @@ function isBlockedIpv4(octets) {
     (first === 100 && second >= 64 && second <= 127) || // CGNAT 100.64.0.0/10
     (first === 169 && second === 254) || // link-local 169.254.0.0/16
     (first === 172 && second >= 16 && second <= 31) || // 172.16.0.0/12
-    (first === 192 && second === 168) // 192.168.0.0/16
+    (first === 192 && second === 168) || // 192.168.0.0/16
+    (first === 192 && second === 0 && (third === 0 || third === 2)) || // IETF 192.0.0.0/24, documentation 192.0.2.0/24
+    (first === 192 && second === 88 && third === 99) || // 6to4 relay 192.88.99.0/24
+    (first === 198 && (second === 18 || second === 19)) || // benchmarking 198.18.0.0/15
+    (first === 198 && second === 51 && third === 100) || // documentation 198.51.100.0/24
+    (first === 203 && second === 0 && third === 113) || // documentation 203.0.113.0/24
+    first >= 224 // multicast, reserved, broadcast
   );
 }
 
@@ -1600,33 +1634,20 @@ function parseIpv6(value) {
 }
 
 function isBlockedIpv6(groups) {
-  const [first] = groups;
+  const [first, second] = groups;
 
-  // Unspecified :: and loopback ::1
-  if (groups.every((group) => group === 0)) {
+  // Only global unicast 2000::/3 can be a public site. This refuses ::, ::1,
+  // IPv4-mapped and NAT64 forms (whatever IPv4 they embed), unique-local,
+  // link-local and multicast.
+  if ((first & 0xe000) !== 0x2000) {
     return true;
-  }
-  if (groups.slice(0, 7).every((group) => group === 0) && groups[7] === 1) {
-    return true;
-  }
-
-  // IPv4-mapped (::ffff:a.b.c.d) and IPv4-compatible (::a.b.c.d) addresses:
-  // evaluate the embedded IPv4 against the same private-range rules.
-  const mapped = groups.slice(0, 5).every((group) => group === 0) && groups[5] === 0xffff;
-  const compatible = groups.slice(0, 6).every((group) => group === 0);
-  if (mapped || compatible) {
-    return isBlockedIpv4([
-      groups[6] >> 8,
-      groups[6] & 0xff,
-      groups[7] >> 8,
-      groups[7] & 0xff,
-    ]);
   }
 
   return (
-    (first & 0xfe00) === 0xfc00 || // unique-local fc00::/7
-    (first & 0xffc0) === 0xfe80 || // link-local fe80::/10
-    (first & 0xffc0) === 0xfec0 // site-local (deprecated) fec0::/10
+    (first === 0x2001 && second < 0x0200) || // IETF assignments 2001::/23, includes Teredo
+    (first === 0x2001 && second === 0x0db8) || // documentation 2001:db8::/32
+    first === 0x2002 || // 6to4 2002::/16
+    (first === 0x3fff && second < 0x1000) // documentation 3fff::/20
   );
 }
 
