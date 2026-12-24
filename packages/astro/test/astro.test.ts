@@ -38,6 +38,7 @@ async function createFixture(files: Record<string, string>): Promise<string> {
 
 afterEach(async () => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
 
   while (createdRoots.length > 0) {
     const root = createdRoots.pop();
@@ -48,6 +49,49 @@ afterEach(async () => {
 });
 
 describe('@agentmarkup/astro', () => {
+  it('processes the final HTML from a production Astro build with SVG optimization', async () => {
+    vi.stubEnv('ASTRO_TELEMETRY_DISABLED', '1');
+    const { build } = await import('astro');
+    const { svgoOptimizer } = await import('astro/config');
+    const root = await createFixture({
+      'src/mark.svg': `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32">
+        <style>.mark > path:first-child { fill: #ff0000 }</style>
+        <g class="mark"><path d="M0 0h8v8H0z"/></g></svg>`,
+      'src/pages/index.astro': `---
+import Mark from '../mark.svg';
+---
+<html><head><title>Field notes</title></head>
+<body><main><Mark />
+  <p>Read the field notes from the latest expedition. Each entry describes the route,
+  weather conditions and wildlife observed along the trail.</p>
+</main></body></html>`,
+    });
+    const site = 'https://example.com';
+    await build({
+      root,
+      site,
+      configFile: false,
+      logLevel: 'silent',
+      experimental: { svgOptimizer: svgoOptimizer() },
+      integrations: [
+        agentmarkup({
+          site,
+          name: 'Field notes',
+          markdownPages: { enabled: true },
+          llmsTxt: { sections: [{ title: 'Notes', entries: [{ title: 'Home', url: '/' }] }] },
+          llmsFullTxt: { enabled: true },
+        }),
+      ],
+    });
+
+    const html = await readFile(join(root, 'dist/index.html'), 'utf8');
+    expect(html).toMatch(/<path\b[^>]*fill(?:="|:\s*)(?:red|#f00)/);
+    expect(html).toContain('href="/index.md"');
+    expect(await readFile(join(root, 'dist/index.md'), 'utf8')).toContain('latest expedition');
+    expect(await readFile(join(root, 'dist/llms.txt'), 'utf8')).toContain(`${site}/index.md`);
+    expect(await readFile(join(root, 'dist/llms-full.txt'), 'utf8')).toContain('latest expedition');
+  });
+
   it('uses the emitted llms.txt and starts each build with a clean report', async () => {
     const root = await createFixture({
       'dist/index.html': '<html><head><title>Home</title></head><body></body></html>',

@@ -29,4 +29,4 @@ jobs:
       - run: pnpm lint
       - run: pnpm build
       - run: pnpm -C website verify:seo
-      - run: pnpm audit --prod
+      - run: pnpm audit

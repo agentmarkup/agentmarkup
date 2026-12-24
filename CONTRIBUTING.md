@@ -13,7 +13,10 @@ pnpm test
 pnpm typecheck
 pnpm build
 pnpm -C website verify:seo
+pnpm audit
 ```
+
+CI checks production and development dependencies. When updating build tools, check whether their versions still need the overrides in `pnpm-workspace.yaml`.
 
 ## Repo Layout
 
