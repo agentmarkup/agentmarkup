@@ -1,9 +1,11 @@
 import type {
   ContentSignalDirective,
   ContentSignalHeadersConfig,
+  ValidationResult,
 } from '../types.js';
 import { sanitizeForTerminal } from '../terminal.js';
 import { httpUrl, isLinkTarget } from './canonical-url.js';
+import { normalizePagePath } from '../html.js';
 import { hasControlCharacters } from './sanitize.js';
 
 const CONTENT_SIGNAL_MARKER_START = '# BEGIN agentmarkup Content-Signal';
@@ -14,6 +16,66 @@ const MARKDOWN_CANONICAL_MARKER_END = '# END agentmarkup Markdown canonicals';
 export interface MarkdownCanonicalHeaderEntry {
   markdownPath: string;
   canonicalUrl: string;
+}
+
+export type MirrorPathIssue = 'unaddressable' | 'wildcard' | null;
+
+// "?" and "#" end the path of a URL and "\\" is a slash in one. The rest are C0, DEL, C1
+// and the line separators.
+// eslint-disable-next-line no-control-regex -- matching control characters is the point
+const UNADDRESSABLE = /[?#\\\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
+/** The URL parser resolves these segments, also percent-encoded. `...html` is the page path `..`. */
+const DOT_SEGMENT = /(?:^|\/)(?:\.|%2e){1,2}(?:\/|(?:\.(?:html|md))?$)/i;
+/** The page path of `docs/secret/.html` is that of `docs/secret.html`. */
+const SUFFIX_ONLY = /(?:^|\/)\.(?:html|md)$/i;
+/** `_headers` reads "*" as a splat and ":name" as a placeholder, also inside a segment. */
+const HEADERS_WILDCARD = /[*:]/;
+
+/**
+ * Tells whether a built page can have a Markdown mirror and a `_headers` rule.
+ * `unaddressable`: its page path would turn into the path of another page, so it gets
+ * no mirror. `wildcard`: the mirror is fine, but a rule for it would match other pages.
+ *
+ * @param relativeHtmlFile Slash-separated file path as found on disk, before any normalization.
+ * @param markdownPath Public path of the mirror, base path included.
+ */
+export function mirrorPathIssue(
+  relativeHtmlFile: string,
+  markdownPath: string
+): MirrorPathIssue {
+  if (
+    UNADDRESSABLE.test(relativeHtmlFile) ||
+    DOT_SEGMENT.test(relativeHtmlFile) ||
+    SUFFIX_ONLY.test(relativeHtmlFile) ||
+    losesTwoSuffixes(relativeHtmlFile)
+  ) {
+    return 'unaddressable';
+  }
+  return HEADERS_WILDCARD.test(markdownPath) ? 'wildcard' : null;
+}
+
+/** Page paths are normalized again on their way to a URL: `a.html.html` would end as the page `a.html`. */
+function losesTwoSuffixes(relativeHtmlFile: string): boolean {
+  if (!/\.html$/i.test(relativeHtmlFile)) return false;
+  const pagePath = normalizePagePath(`/${relativeHtmlFile.replace(/^\//, '')}`);
+  return normalizePagePath(pagePath) !== pagePath;
+}
+
+/** The finding for a page with a {@link mirrorPathIssue}. It reports left-out output, so it is not a lint to disable. */
+export function mirrorPathWarning(
+  issue: Exclude<MirrorPathIssue, null>,
+  relativeHtmlFile: string,
+  markdownPath: string
+): ValidationResult {
+  return {
+    severity: 'warning',
+    message:
+      issue === 'unaddressable'
+        ? 'Page file name contains "?", "#", a backslash, a control character, a "." or ".." segment or a double ".html", or is only ".html", and cannot be addressed as written: no Markdown mirror, llms-full.txt content or _headers rule was generated for it'
+        : `Markdown mirror ${markdownPath} gets no canonical Link rule in _headers: "*" and ":" in its path would act as a wildcard or placeholder there`,
+    // The page path of such a file can be the path of another page. The file name is not.
+    path: `/${relativeHtmlFile.replace(/^\//, '')}`,
+  };
 }
 
 export function generateContentSignalHeaderValue(
@@ -142,6 +204,15 @@ function normalizeMarkdownCanonicalEntries(
 
     if (!markdownPath || !canonicalUrl) {
       continue;
+    }
+
+    // Builders leave such pages out with a warning. This stops a direct caller.
+    if (!markdownPath.startsWith('/') || HEADERS_WILDCARD.test(markdownPath)) {
+      throw new Error(
+        `[agentmarkup/core] Invalid markdown canonical markdownPath ${sanitizeForTerminal(
+          JSON.stringify(markdownPath)
+        )}. Expected a path that starts with "/" and contains no "*" or ":".`
+      );
     }
 
     // The value stands between `<` and `>`: anything else could start a second link.

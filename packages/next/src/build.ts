@@ -1,12 +1,13 @@
 import { existsSync } from 'node:fs';
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import {
   A2A_AGENT_CARD_FILE_NAME,
   buildAbsoluteMarkdownUrl,
   collectSchemasForPage,
   countInlinedLlmsFullEntries,
   filterJsonLdByExistingTypes,
+  findMirrorOwners,
   generateAgentCard,
   generateLlmsFullTxt,
   generateLlmsTxt,
@@ -14,6 +15,7 @@ import {
   generateMarkdownAlternateLink,
   generatePageMarkdown,
   isMarkdownPageExcluded,
+  isPageTooLong,
   resolveMarkdownCanonicalUrl,
   generateJsonLdTags,
   hasExistingJsonLdScripts,
@@ -22,6 +24,10 @@ import {
   injectHeadContent,
   injectJsonLdTags,
   markdownHrefForPagePath,
+  mirrorOwnerWarning,
+  mirrorPathIssue,
+  mirrorPathWarning,
+  missingMirrorWarning,
   normalizePagePath,
   patchHeadersFile,
   patchMarkdownCanonicalHeaders,
@@ -54,6 +60,8 @@ import type {
 
 interface HtmlFileEntry {
   filePath: string;
+  /** Output file or pathname as Next gave it, before `?` and `#` are cut from the page path. */
+  file: string;
   pagePath: string;
   publicPagePath: string;
 }
@@ -107,9 +115,51 @@ export async function processNextBuildOutput(
   let robotsTxtStatus: 'patched' | 'preserved' | 'none' = 'none';
   let contentSignalHeadersStatus: 'generated' | 'preserved' | 'none' = 'none';
 
+  const mirrorPages = new Set<HtmlFileEntry>();
+  const pagesWithoutHeaderRule = new Set<HtmlFileEntry>();
+  if (isFeatureEnabled(config.markdownPages)) {
+    const owners = findMirrorOwners(
+      config.site,
+      htmlFiles.filter((htmlFile) => mirrorPathIssue(htmlFile.file, '') !== 'unaddressable')
+    );
+    for (const htmlFile of htmlFiles) {
+      if (isMarkdownPageExcluded(htmlFile.pagePath, config.markdownPages?.exclude)) continue;
+      const owner = owners.get(htmlFile);
+      if (owner) {
+        validationResults.push(mirrorOwnerWarning(htmlFile.file, owner.file));
+        continue;
+      }
+      const markdownPath = markdownHrefForPagePath(htmlFile.pagePath, basePath);
+      const issue = mirrorPathIssue(htmlFile.file, markdownPath);
+      if (issue) {
+        validationResults.push(mirrorPathWarning(issue, htmlFile.file, markdownPath));
+        pagesWithoutHeaderRule.add(htmlFile);
+      }
+      if (issue !== 'unaddressable') mirrorPages.add(htmlFile);
+    }
+  }
+
+  /** Where the mirror of a page is written, then where the project may keep one of its own. */
+  const mirrorFiles = ({ pagePath }: HtmlFileEntry): [string, string] => {
+    const file = markdownHrefForPagePath(pagePath).slice(1);
+    const outputRoot = target.mode === 'export' ? target.outputRoot : publicDir;
+    return [
+      resolveContainedPath(outputRoot, file, 'generated markdown file'),
+      resolveContainedPath(publicDir, file, 'generated markdown file'),
+    ];
+  };
+
   for (const htmlFile of htmlFiles) {
     const html = await readFile(htmlFile.filePath, 'utf8');
     let nextHtml = html;
+    if (
+      mirrorPages.has(htmlFile) &&
+      isPageTooLong(html) &&
+      (config.markdownPages?.replaceExisting || !(await readFirstExisting(mirrorFiles(htmlFile))))
+    ) {
+      mirrorPages.delete(htmlFile);
+      validationResults.push(missingMirrorWarning(htmlFile.pagePath));
+    }
     const schemas = collectSchemasForPage(config, htmlFile.pagePath);
 
     if (!config.validation?.disabled) {
@@ -123,8 +173,7 @@ export async function processNextBuildOutput(
 
     const publicMarkdownPath = markdownHrefForPagePath(htmlFile.pagePath, basePath);
     if (
-      isFeatureEnabled(config.markdownPages) &&
-      !isMarkdownPageExcluded(htmlFile.pagePath, config.markdownPages?.exclude) &&
+      mirrorPages.has(htmlFile) &&
       !hasMarkdownAlternateLink(nextHtml, publicMarkdownPath)
     ) {
       nextHtml = injectHeadContent(
@@ -133,11 +182,7 @@ export async function processNextBuildOutput(
       );
     }
 
-    if (
-      isFeatureEnabled(config.markdownPages) &&
-      !config.validation?.disabled &&
-      !isMarkdownPageExcluded(htmlFile.pagePath, config.markdownPages?.exclude)
-    ) {
+    if (mirrorPages.has(htmlFile) && !config.validation?.disabled) {
       validationResults.push(
         ...validateMarkdownAlternateLink(nextHtml, htmlFile.pagePath, basePath)
       );
@@ -189,13 +234,7 @@ export async function processNextBuildOutput(
   if (isFeatureEnabled(config.markdownPages)) {
     let preservedMarkdownPages = 0;
 
-    for (const htmlFile of htmlFiles) {
-      if (
-        isMarkdownPageExcluded(htmlFile.pagePath, config.markdownPages?.exclude)
-      ) {
-        continue;
-      }
-
+    for (const htmlFile of mirrorPages) {
       const html = await readFile(htmlFile.filePath, 'utf8');
       const markdown = generatePageMarkdown({
         html,
@@ -209,40 +248,20 @@ export async function processNextBuildOutput(
           siteUrl: config.site,
         }) ?? buildCanonicalUrl(config.site, htmlFile.pagePath);
 
-      if (!markdown) {
-        continue;
-      }
-
-      const outputMarkdownPath =
-        target.mode === 'export'
-          ? resolveContainedPath(
-              target.outputRoot,
-              markdownHrefForPagePath(htmlFile.pagePath).slice(1),
-              'generated markdown file'
-            )
-          : resolveContainedPath(
-              publicDir,
-              markdownHrefForPagePath(htmlFile.pagePath).slice(1),
-              'generated markdown file'
-            );
-      const existingMarkdown = await readFirstExisting([
-        outputMarkdownPath,
-        resolveContainedPath(
-          publicDir,
-          markdownHrefForPagePath(htmlFile.pagePath).slice(1),
-          'generated markdown file'
-        ),
-      ]);
+      const [outputMarkdownPath, publicMarkdownPath] = mirrorFiles(htmlFile);
+      const existingMarkdown = await readFirstExisting([outputMarkdownPath, publicMarkdownPath]);
       const markdownAbsoluteUrl = buildAbsoluteMarkdownUrl(config.site, htmlFile.pagePath);
 
       if (existingMarkdown && !config.markdownPages?.replaceExisting) {
         preservedMarkdownPages += 1;
         if (config.llmsFullTxt?.enabled) markdownByUrl[markdownAbsoluteUrl] = existingMarkdown;
         availableMarkdownUrls.add(markdownAbsoluteUrl);
-        markdownCanonicalEntries.push({
-          markdownPath: markdownHrefForPagePath(htmlFile.pagePath, basePath),
-          canonicalUrl,
-        });
+        if (!pagesWithoutHeaderRule.has(htmlFile)) {
+          markdownCanonicalEntries.push({
+            markdownPath: markdownHrefForPagePath(htmlFile.pagePath, basePath),
+            canonicalUrl,
+          });
+        }
 
         if (!config.validation?.disabled) {
           validationResults.push(
@@ -256,13 +275,19 @@ export async function processNextBuildOutput(
         continue;
       }
 
+      if (!markdown) {
+        continue;
+      }
+
       await writeTextFile(outputMarkdownPath, markdown);
       if (config.llmsFullTxt?.enabled) markdownByUrl[markdownAbsoluteUrl] = markdown;
       availableMarkdownUrls.add(markdownAbsoluteUrl);
-      markdownCanonicalEntries.push({
-        markdownPath: markdownHrefForPagePath(htmlFile.pagePath, basePath),
-        canonicalUrl,
-      });
+      if (!pagesWithoutHeaderRule.has(htmlFile)) {
+        markdownCanonicalEntries.push({
+          markdownPath: markdownHrefForPagePath(htmlFile.pagePath, basePath),
+          canonicalUrl,
+        });
+      }
 
       if (!config.validation?.disabled) {
         validationResults.push(...validateMarkdownContent(markdown, htmlFile.pagePath));
@@ -577,19 +602,21 @@ async function collectProcessableHtmlFiles(
 
     const files = await findHtmlFiles(root);
     for (const filePath of files) {
-      const relativePath = relative(root, filePath).replace(/\\/g, '/');
+      const relativePath = relative(root, filePath).split(sep).join('/');
       if (shouldSkipHtmlFile(relativePath)) {
         continue;
       }
 
       const route = pagePathsFromOutputFile(relativePath, basePath);
-      if (!route || seen.has(route.publicPagePath)) {
+      const key = route && pageKey(relativePath, route.publicPagePath);
+      if (!route || !key || seen.has(key)) {
         continue;
       }
 
-      seen.add(route.publicPagePath);
+      seen.add(key);
       entries.push({
         filePath,
+        file: relativePath,
         pagePath: route.pagePath,
         publicPagePath: route.publicPagePath,
       });
@@ -599,6 +626,11 @@ async function collectProcessableHtmlFiles(
   return entries.sort((left, right) =>
     left.publicPagePath.localeCompare(right.publicPagePath)
   );
+}
+
+/** `bob#x.html` is cut to the page path of `bob.html` and must not take its place. */
+function pageKey(source: string, publicPagePath: string): string {
+  return mirrorPathIssue(source, '') === 'unaddressable' ? `file:${source}` : publicPagePath;
 }
 
 async function findHtmlFiles(rootDir: string): Promise<string[]> {
@@ -622,8 +654,7 @@ async function findHtmlFiles(rootDir: string): Promise<string[]> {
 }
 
 function shouldSkipHtmlFile(relativePath: string): boolean {
-  const normalized = relativePath.replace(/\\/g, '/');
-  const segments = normalized.split('/');
+  const segments = relativePath.split('/');
   const fileName = segments[segments.length - 1]?.toLowerCase() ?? '';
 
   if (segments.some((segment) => segment.startsWith('_'))) {
@@ -647,8 +678,7 @@ function pagePathsFromOutputFile(
   relativePath: string,
   basePath: string
 ): { pagePath: string; publicPagePath: string } | null {
-  const normalizedRelativePath = relativePath.replace(/\\/g, '/');
-  const normalized = sanitizeOutputRelativePath(normalizedRelativePath)
+  const normalized = sanitizeOutputRelativePath(relativePath)
     .replace(/\/page\.html$/i, '/index.html')
     .replace(/(^|\/)route\.html$/i, '$1');
 
@@ -755,13 +785,15 @@ function collectProcessableHtmlFilesFromOutputs(
       return;
     }
 
-    if (seen.has(publicPagePath)) {
+    const key = pageKey(pathname, publicPagePath);
+    if (seen.has(key)) {
       return;
     }
 
-    seen.add(publicPagePath);
+    seen.add(key);
     entries.push({
       filePath: resolveOutputFilePath(projectDir, filePath),
+      file: pathname,
       pagePath,
       publicPagePath,
     });
@@ -852,7 +884,6 @@ function shouldSkipPagePath(pagePath: string): boolean {
 
 function sanitizeOutputRelativePath(relativePath: string): string {
   return relativePath
-    .replace(/\\/g, '/')
     .split('/')
     .filter((segment) => {
       if (!segment) {

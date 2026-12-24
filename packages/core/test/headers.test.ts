@@ -3,6 +3,7 @@ import {
   generateContentSignalHeaderValue,
   generateContentSignalHeaders,
   generateMarkdownCanonicalHeaders,
+  mirrorPathIssue,
   patchHeadersFile,
   patchMarkdownCanonicalHeaders,
 } from '../src/generators/headers.js';
@@ -214,5 +215,57 @@ describe('Content-Signal headers', () => {
         { markdownPath: '/a.md', canonicalUrl: 'https://example.com/caf%C3%A9' },
       ])
     ).toBe(existing);
+  });
+
+  it.each(['/u/*.md', '/*/a.md', '/u/:id.md', '/a:b.md', 'a.md', 'https://example.com/a.md', '# x'])(
+    'CORE-HEADERS-PATH: the header writer refuses a mirror path with * or : or without a leading slash: %j',
+    (markdownPath) => {
+      const entries = [{ markdownPath, canonicalUrl: 'https://example.com/a' }];
+      const message = /Invalid markdown canonical markdownPath/;
+      expect(() => generateMarkdownCanonicalHeaders(entries)).toThrow(message);
+      expect(() => patchMarkdownCanonicalHeaders(null, entries)).toThrow(message);
+      expect(() => patchHeadersFile(null, {}, { markdownCanonicalEntries: entries })).toThrow(message);
+    }
+  );
+
+  it('CORE-HEADERS-PATH: a configured Content-Signal path keeps its wildcard', () => {
+    const headers = patchHeadersFile(null, { path: '/docs/*' }, {
+      markdownCanonicalEntries: [{ markdownPath: '/a.md', canonicalUrl: 'https://example.com/a' }],
+    });
+    expect(headers).toContain('\n/docs/*\n  Content-Signal:');
+    expect(headers).toContain('\n/a.md\n  Link:');
+  });
+
+  it.each([
+    ['a.html', '/a.md', null],
+    ['a b/100%/caf\u00e9.html', '/a b/100%/caf\u00e9.md', null],
+    ['a?x.html', '/a?x.md', 'unaddressable'],
+    ['d#r/index.html', '/d#r.md', 'unaddressable'],
+    ['a\nb.html', '/a\nb.md', 'unaddressable'],
+    ['a\u007f.html', '/a\u007f.md', 'unaddressable'],
+    ['a\u009b.html', '/a\u009b.md', 'unaddressable'],
+    ['a\u2028.html', '/a\u2028.md', 'unaddressable'],
+    ['a\u2029.html', '/a\u2029.md', 'unaddressable'],
+    ['*?.html', '/*?.md', 'unaddressable'],
+    ['aa/..\\docs\\secret.html', '/aa/../docs/secret.md', 'unaddressable'],
+    ['a\\b.html', '/a/b.md', 'unaddressable'],
+    ['../a.html', '/../a.md', 'unaddressable'],
+    ['p/%2e%2e.html', '/p/%2e%2e.md', 'unaddressable'],
+    ['p/.%2E.md', '/p/.%2E.md', 'unaddressable'],
+    ['p/%2e%2E/q/index.html', '/p/%2e%2E/q.md', 'unaddressable'],
+    ['p/%2e.html', '/p/%2e.md', 'unaddressable'],
+    ['p/...html', '/p/...md', 'unaddressable'],
+    ['..html', '/..md', 'unaddressable'],
+    ['a.html.html', '/a.html.md', 'unaddressable'],
+    ['a/index.html.html', '/a/index.html.md', 'unaddressable'],
+    ['a.html/index.html', '/a.html.md', 'unaddressable'],
+    ['a.html.md', '/a.html.md', null],
+    ['.well-known/a..b/%2ex/....html', '/.well-known/a..b/%2ex/....md', null],
+    ['*.html', '/*.md', 'wildcard'],
+    ['*/a.html', '/*/a.md', 'wildcard'],
+    ['Help:Contents.html', '/Help:Contents.md', 'wildcard'],
+    ['a.html', '/v:one/a.md', 'wildcard'],
+  ])('CORE-HEADERS-PATH: mirrorPathIssue(%j, %j) is %j', (file, markdownPath, issue) => {
+    expect(mirrorPathIssue(file, markdownPath)).toBe(issue);
   });
 });

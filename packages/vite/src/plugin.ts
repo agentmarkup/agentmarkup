@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { readdir, readFile, writeFile } from 'node:fs/promises';
-import { join, relative, resolve as resolvePath } from 'node:path';
+import { join, relative, resolve as resolvePath, sep } from 'node:path';
 import type { Plugin } from 'vite';
 import {
   A2A_AGENT_CARD_FILE_NAME,
@@ -8,12 +8,14 @@ import {
   collectSchemasForPage,
   countInlinedLlmsFullEntries,
   filterJsonLdByExistingTypes,
+  findMirrorOwners,
   generateAgentCard,
   generateLlmsFullTxt,
   generateLlmsTxtDiscoveryLink,
   generateMarkdownAlternateLink,
   generatePageMarkdown,
   isMarkdownPageExcluded,
+  isPageTooLong,
   resolveMarkdownCanonicalUrl,
   generateLlmsTxt,
   generateJsonLdTags,
@@ -24,6 +26,10 @@ import {
   injectHeadContent,
   injectJsonLdTags,
   markdownFileNameFromHtmlFile,
+  mirrorOwnerWarning,
+  mirrorPathIssue,
+  mirrorPathWarning,
+  missingMirrorWarning,
   normalizePagePath,
   patchMarkdownCanonicalHeaders,
   patchHeadersFile,
@@ -75,9 +81,12 @@ export function agentmarkup(config: AgentMarkupConfig): Plugin {
   let outDir: string | undefined;
   let writesBuildOutput = true;
   let isSsrBuild = false;
+  /** HTML files that got an alternate link before it was known whether they get a mirror. */
+  const linkedFiles = new Set<string>();
 
   function resetBuildState(): void {
     validationResults.length = 0;
+    linkedFiles.clear();
     agentCardStatus = 'none';
     llmsTxtContent = null;
     llmsTxtEntries = 0;
@@ -144,6 +153,8 @@ export function agentmarkup(config: AgentMarkupConfig): Plugin {
         if (
           isFeatureEnabled(config.markdownPages) &&
           pagePath &&
+          // A build passes the file name. Only the dev server passes a URL with a query.
+          (ctx.server || mirrorPathIssue(ctx.path, '') !== 'unaddressable') &&
           !isMarkdownPageExcluded(pagePath, config.markdownPages?.exclude) &&
           !hasMarkdownAlternateLink(nextHtml)
         ) {
@@ -151,6 +162,7 @@ export function agentmarkup(config: AgentMarkupConfig): Plugin {
             nextHtml,
             generateMarkdownAlternateLink(pagePath, basePath)
           );
+          linkedFiles.add(ctx.path.replace(/^\//, ''));
         }
 
         if (schemas.length === 0) {
@@ -413,6 +425,8 @@ export function agentmarkup(config: AgentMarkupConfig): Plugin {
               : []
         );
 
+        const owners = findPageOwners(config.site, htmlAssets.map(([fileName]) => fileName));
+
         for (const [htmlFileName, asset] of htmlAssets) {
           const html = getAssetText(asset.source);
           const pagePath = resolveOutputPagePath(htmlFileName);
@@ -421,7 +435,29 @@ export function agentmarkup(config: AgentMarkupConfig): Plugin {
             continue;
           }
 
+          const dropAlternateLink = () => {
+            if (linkedFiles.has(htmlFileName)) {
+              asset.source = html.replace(
+                `${generateMarkdownAlternateLink(pagePath, basePath)}\n`,
+                ''
+              );
+            }
+          };
+          const owner = owners.get(htmlFileName);
+          if (owner) {
+            validationResults.push(mirrorOwnerWarning(htmlFileName, owner));
+            dropAlternateLink();
+            continue;
+          }
+
           const markdownFileName = markdownFileNameFromHtmlFile(htmlFileName);
+          const markdownPath = `${basePath}/${markdownFileName}`;
+          const pathIssue = mirrorPathIssue(htmlFileName, markdownPath);
+          if (pathIssue) {
+            validationResults.push(mirrorPathWarning(pathIssue, htmlFileName, markdownPath));
+          }
+          if (pathIssue === 'unaddressable') continue;
+
           const markdownAbsoluteUrl = buildAbsoluteMarkdownUrl(config.site, pagePath);
           const markdown = generatePageMarkdown({
             html,
@@ -431,10 +467,6 @@ export function agentmarkup(config: AgentMarkupConfig): Plugin {
           const canonicalUrl =
             resolveMarkdownCanonicalUrl({ html, pagePath, siteUrl: config.site }) ??
             buildCanonicalUrl(config.site, pagePath);
-
-          if (!markdown) {
-            continue;
-          }
 
           const existingMarkdownAsset = getBundleAsset(bundle, markdownFileName);
           const existingMarkdown =
@@ -453,10 +485,7 @@ export function agentmarkup(config: AgentMarkupConfig): Plugin {
             preservedMarkdownPages += 1;
             if (config.llmsFullTxt?.enabled) markdownByUrl[markdownAbsoluteUrl] = preservedMarkdown;
             availableMarkdownUrls.add(markdownAbsoluteUrl);
-            markdownCanonicalEntries.push({
-              markdownPath: `${basePath}/${markdownFileName}`,
-              canonicalUrl,
-            });
+            if (!pathIssue) markdownCanonicalEntries.push({ markdownPath, canonicalUrl });
             if (!config.validation?.disabled && !writesBuildOutput) {
               validationResults.push(
                 ...validateMarkdownContent(preservedMarkdown, pagePath)
@@ -472,6 +501,12 @@ export function agentmarkup(config: AgentMarkupConfig): Plugin {
             continue;
           }
 
+          if (!markdown) {
+            validationResults.push(missingMirrorWarning(pagePath));
+            dropAlternateLink();
+            continue;
+          }
+
           if (existingMarkdownAsset) {
             delete bundle[markdownFileName];
           }
@@ -483,10 +518,7 @@ export function agentmarkup(config: AgentMarkupConfig): Plugin {
           });
           if (config.llmsFullTxt?.enabled) markdownByUrl[markdownAbsoluteUrl] = markdown;
           availableMarkdownUrls.add(markdownAbsoluteUrl);
-          markdownCanonicalEntries.push({
-            markdownPath: `${basePath}/${markdownFileName}`,
-            canonicalUrl,
-          });
+          if (!pathIssue) markdownCanonicalEntries.push({ markdownPath, canonicalUrl });
           if (!config.validation?.disabled && !writesBuildOutput) {
             validationResults.push(...validateMarkdownContent(markdown, pagePath));
           }
@@ -658,6 +690,18 @@ function resolveOutputPagePath(fileName: string): string {
   return normalizePagePath(fileName === 'index.html' ? '/' : `/${fileName}`);
 }
 
+/** Files of one kind (.html or .md) that share a page URL with another, see `findMirrorOwners`. */
+function findPageOwners(
+  siteUrl: string,
+  fileNames: string[],
+  toPagePath: (fileName: string) => string = resolveOutputPagePath
+): Map<string, string> {
+  const pages = fileNames
+    .filter((file) => mirrorPathIssue(file, '') !== 'unaddressable')
+    .map((file) => ({ file, pagePath: toPagePath(file) }));
+  return new Map([...findMirrorOwners(siteUrl, pages)].map(([page, owner]) => [page.file, owner.file]));
+}
+
 function buildCanonicalUrl(siteUrl: string, pagePath: string): string {
   const base = siteUrl.replace(/\/$/, '');
   return pagePath === '/' ? `${base}/` : `${base}${pagePath}`;
@@ -748,22 +792,45 @@ async function processFinalOutput(
   const markdownByUrl: Record<string, string> = {};
   const availableMarkdownUrls = new Set<string>();
 
-  for (const file of await findOutputFiles(outputDir)) {
-    const fileName = relative(outputDir, file).replace(/\\/g, '/');
+  const fileNames = (await findOutputFiles(outputDir)).map((file) =>
+    relative(outputDir, file).split(sep).join('/')
+  );
+  const pageOwners = findPageOwners(config.site, fileNames.filter((name) => name.endsWith('.html')));
+  const markdownOwners = findPageOwners(
+    config.site,
+    fileNames.filter((name) => name.endsWith('.md')),
+    resolveOutputMarkdownPagePath
+  );
+
+  for (const fileName of fileNames) {
+    const file = join(outputDir, fileName);
+    // Its page path would be cut to the path of another page.
+    const unaddressable = mirrorPathIssue(fileName, '') === 'unaddressable';
     if (fileName.endsWith('.html')) {
       if (!validate) continue;
       const html = await readFile(file, 'utf8');
       const pagePath = resolveOutputPagePath(fileName);
       results.push(...validateHtmlContent(html, pagePath));
-      if (validateMirrors && !isMarkdownPageExcluded(pagePath, config.markdownPages?.exclude)) {
+      if (
+        validateMirrors &&
+        !unaddressable &&
+        !pageOwners.has(fileName) &&
+        !isPageTooLong(html) &&
+        !isMarkdownPageExcluded(pagePath, config.markdownPages?.exclude)
+      ) {
         results.push(...validateMarkdownAlternateLink(html, pagePath, basePath));
       }
       continue;
     }
 
-    if (!validateMirrors && !rewriteFull) continue;
+    if (unaddressable || (!validateMirrors && !rewriteFull)) continue;
     const pagePath = resolveOutputMarkdownPagePath(fileName);
     if (isMarkdownPageExcluded(pagePath, config.markdownPages?.exclude)) continue;
+    const owner = markdownOwners.get(fileName);
+    if (owner) {
+      results.push(mirrorOwnerWarning(fileName, owner));
+      continue;
+    }
 
     const markdown = await readFile(file, 'utf8');
     const url = buildAbsoluteMarkdownUrl(config.site, pagePath);

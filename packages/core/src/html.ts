@@ -90,6 +90,10 @@ export function filterJsonLdByExistingTypes(
   );
 }
 
+/**
+ * Accepts Windows separators. On other systems a backslash is part of a file name, and
+ * `mirrorPathIssue` must have refused such a name before its result is used as a path.
+ */
 export function markdownFileNameFromHtmlFile(fileName: string): string {
   const normalized = fileName.replace(/\\/g, '/');
 

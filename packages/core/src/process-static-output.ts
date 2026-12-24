@@ -1,6 +1,6 @@
 import { existsSync, statSync } from 'node:fs';
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
-import { dirname, join, relative } from 'node:path';
+import { dirname, join, relative, sep } from 'node:path';
 import { hasMatchingContentSignalHeaders } from './generators/headers.js';
 import { unmatchedCrawlerRules } from './generators/robots-txt.js';
 import {
@@ -20,6 +20,7 @@ import {
   collectSchemasForPage,
   countInlinedLlmsFullEntries,
   filterJsonLdByExistingTypes,
+  findMirrorOwners,
   generateAgentCard,
   generateLlmsFullTxt,
   generateLlmsTxt,
@@ -27,6 +28,7 @@ import {
   generateMarkdownAlternateLink,
   generatePageMarkdown,
   isMarkdownPageExcluded,
+  isPageTooLong,
   resolveMarkdownCanonicalUrl,
   generateJsonLdTags,
   hasExistingJsonLdScripts,
@@ -37,6 +39,10 @@ import {
   injectJsonLdTags,
   markdownFileNameFromHtmlFile,
   matchesPage,
+  mirrorOwnerWarning,
+  mirrorPathIssue,
+  mirrorPathWarning,
+  missingMirrorWarning,
   normalizePagePath,
   patchHeadersFile,
   patchMarkdownCanonicalHeaders,
@@ -150,7 +156,7 @@ export async function checkStaticOutputWithoutConfig(
   let markdownPages = 0;
 
   for (const htmlFile of htmlFiles) {
-    const relativeHtmlPath = relative(outDir, htmlFile).replace(/\\/g, '/');
+    const relativeHtmlPath = relative(outDir, htmlFile).split(sep).join('/');
     const pagePath = normalizePagePath(`/${relativeHtmlPath}`);
     const html = await readFile(htmlFile, 'utf8');
 
@@ -158,6 +164,8 @@ export async function checkStaticOutputWithoutConfig(
     if (hasExistingJsonLdScripts(html)) jsonLdPages += 1;
     if (isFrameworkFallback(relativeHtmlPath, html)) continue;
     validationResults.push(...validateHtmlContent(html, pagePath));
+
+    if (mirrorPathIssue(relativeHtmlPath, '') === 'unaddressable') continue;
 
     // guide/index.html is mirrored by guide.md here, but by hand often by guide/index.md.
     const mirrors = new Set([
@@ -242,7 +250,7 @@ export async function listStaticPages(outDir: string): Promise<StaticPage[]> {
   const pages: StaticPage[] = [];
 
   for (const htmlFile of await findHtmlFiles(outDir)) {
-    const file = relative(outDir, htmlFile).replace(/\\/g, '/');
+    const file = relative(outDir, htmlFile).split(sep).join('/');
     const html = await readFile(htmlFile, 'utf8');
     if (isFrameworkFallback(file, html)) continue;
 
@@ -316,13 +324,14 @@ async function runGenerate(
     }
   }
 
+  const mirrorOwners = await findPageOwners(config, outDir, htmlFiles);
   const advertiseLlmsTxt =
     Boolean(config.llmsTxt) ||
     existsSync(join(outDir, 'llms.txt')) ||
     Boolean(publicDir && existsSync(join(publicDir, 'llms.txt')));
 
   for (const htmlFile of htmlFiles) {
-    const relativeHtmlPath = relative(outDir, htmlFile).replace(/\\/g, '/');
+    const relativeHtmlPath = relative(outDir, htmlFile).split(sep).join('/');
     const pagePath = normalizePagePath(`/${relativeHtmlPath}`);
     const html = await readFile(htmlFile, 'utf8');
     if (!config.validation?.disabled) {
@@ -332,8 +341,27 @@ async function runGenerate(
 
     let nextHtml = html;
     const schemas = collectSchemasForPage(config, pagePath);
-    const mirrorPage =
+    const markdownFileName = markdownFileNameFromHtmlFile(relativeHtmlPath);
+    const markdownPath = `${basePath}/${markdownFileName}`;
+    const wantsMirror =
       markdownEnabled && !isMarkdownPageExcluded(pagePath, config.markdownPages?.exclude);
+    const pathIssue = wantsMirror ? mirrorPathIssue(relativeHtmlPath, markdownPath) : null;
+    const owner = mirrorOwners.get(relativeHtmlPath);
+    // Rendered before anything is added to the head, because only a page with a mirror links to one.
+    const page = { html, pagePath, siteUrl: config.site };
+    let existing: string | null = null;
+    let markdown = '';
+
+    if (wantsMirror && owner) {
+      validationResults.push(mirrorOwnerWarning(relativeHtmlPath, owner));
+    } else if (pathIssue) {
+      validationResults.push(mirrorPathWarning(pathIssue, relativeHtmlPath, markdownPath));
+    }
+    if (wantsMirror && !owner && pathIssue !== 'unaddressable') {
+      existing = config.markdownPages?.replaceExisting ? null : await readAsset(markdownFileName);
+      markdown = existing || generatePageMarkdown(page);
+      if (!markdown) validationResults.push(missingMirrorWarning(pagePath));
+    }
 
     if (!config.validation?.disabled) {
       validationResults.push(...validateHtmlContent(nextHtml, pagePath));
@@ -343,7 +371,7 @@ async function runGenerate(
       nextHtml = injectHeadContent(nextHtml, generateLlmsTxtDiscoveryLink(basePath));
     }
 
-    if (mirrorPage) {
+    if (markdown) {
       if (!hasMarkdownAlternateLink(nextHtml)) {
         nextHtml = injectHeadContent(
           nextHtml,
@@ -386,18 +414,9 @@ async function runGenerate(
     if (write && nextHtml !== html) {
       await writeFile(htmlFile, nextHtml, 'utf8');
     }
-    if (!mirrorPage) continue;
-
-    // Use this page's final HTML while it is in memory, including in dry-run mode.
-    const markdownFileName = markdownFileNameFromHtmlFile(relativeHtmlPath);
-    const outputMarkdownPath = join(outDir, markdownFileName);
-    const page = { html: nextHtml, pagePath, siteUrl: config.site };
-    const existing = config.markdownPages?.replaceExisting
-      ? null
-      : await readAsset(markdownFileName);
-    const markdown = existing || generatePageMarkdown(page);
     if (!markdown) continue;
 
+    const outputMarkdownPath = join(outDir, markdownFileName);
     if (existing) {
       preservedMarkdownPages += 1;
       await copyPreservedAsset(outputMarkdownPath, existing);
@@ -409,10 +428,13 @@ async function runGenerate(
     const url = buildAbsoluteMarkdownUrl(config.site, pagePath);
     if (config.llmsFullTxt?.enabled) markdownByUrl[url] = markdown;
     availableMarkdownUrls.add(url);
-    markdownCanonicalEntries.push({
-      markdownPath: `${basePath}/${markdownFileName}`,
-      canonicalUrl: resolveMarkdownCanonicalUrl(page) ?? buildCanonicalUrl(config.site, pagePath),
-    });
+    if (!pathIssue) {
+      markdownCanonicalEntries.push({
+        markdownPath,
+        canonicalUrl:
+          resolveMarkdownCanonicalUrl(page) ?? buildCanonicalUrl(config.site, pagePath),
+      });
+    }
     if (!config.validation?.disabled) {
       validationResults.push(...validateMarkdownContent(markdown, pagePath));
     }
@@ -631,11 +653,12 @@ async function runCheck(
   const availableMarkdownUrls = new Set<string>();
   const markdownEnabled = isFeatureEnabled(config.markdownPages);
   const missingMirrors: string[] = [];
+  const mirrorOwners = await findPageOwners(config, outDir, htmlFiles);
 
   let markdownPages = 0;
 
   for (const htmlFile of htmlFiles) {
-    const relativeHtmlPath = relative(outDir, htmlFile).replace(/\\/g, '/');
+    const relativeHtmlPath = relative(outDir, htmlFile).split(sep).join('/');
     const pagePath = normalizePagePath(`/${relativeHtmlPath}`);
     const html = await readFile(htmlFile, 'utf8');
 
@@ -661,12 +684,28 @@ async function runCheck(
       markdownEnabled &&
       !isMarkdownPageExcluded(pagePath, config.markdownPages?.exclude)
     ) {
-      validationResults.push(...validateMarkdownAlternateLink(html, pagePath, basePath));
-
       const markdownFileName = markdownFileNameFromHtmlFile(relativeHtmlPath);
+      const markdownPath = `${basePath}/${markdownFileName}`;
+      const owner = mirrorOwners.get(relativeHtmlPath);
+      if (owner) {
+        validationResults.push(mirrorOwnerWarning(relativeHtmlPath, owner));
+        continue;
+      }
+      const pathIssue = mirrorPathIssue(relativeHtmlPath, markdownPath);
+      if (pathIssue) {
+        validationResults.push(mirrorPathWarning(pathIssue, relativeHtmlPath, markdownPath));
+      }
+      if (pathIssue === 'unaddressable') continue;
+
       const existingMarkdown = await readTextFileIfExists(
         join(outDir, markdownFileName)
       );
+      if (existingMarkdown === null && isPageTooLong(html)) {
+        validationResults.push(missingMirrorWarning(pagePath));
+        continue;
+      }
+
+      validationResults.push(...validateMarkdownAlternateLink(html, pagePath, basePath));
       if (existingMarkdown !== null) {
         validationResults.push(...validateMarkdownContent(existingMarkdown, pagePath));
         availableMarkdownUrls.add(buildAbsoluteMarkdownUrl(config.site, pagePath));
@@ -806,6 +845,27 @@ async function findHtmlFiles(rootDir: string): Promise<string[]> {
 
   return htmlFiles.sort();
 }
+
+/** File names of the pages that share a URL with another page, see `findMirrorOwners`. */
+async function findPageOwners(
+  config: AgentMarkupConfig,
+  outDir: string,
+  htmlFiles: string[]
+): Promise<Map<string, string>> {
+  if (!isFeatureEnabled(config.markdownPages)) return new Map();
+  const pages: Array<{ file: string; pagePath: string }> = [];
+  for (const htmlFile of htmlFiles) {
+    const file = relative(outDir, htmlFile).split(sep).join('/');
+    if (mirrorPathIssue(file, '') === 'unaddressable') continue;
+    // Only these names can be a fallback, so no other file is read here.
+    if (FALLBACK_FILE.test(file) && isFrameworkFallback(file, await readFile(htmlFile, 'utf8'), config)) continue;
+    pages.push({ file, pagePath: normalizePagePath(`/${file}`) });
+  }
+  const owners = findMirrorOwners(config.site, pages);
+  return new Map([...owners].map(([page, owner]) => [page.file, owner.file]));
+}
+
+const FALLBACK_FILE = /^(?:200|404|500|_not-found)\.html$/;
 
 /** Only root fallback files with framework markup are exempt from page coverage. */
 function isFrameworkFallback(

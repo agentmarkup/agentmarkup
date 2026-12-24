@@ -100,7 +100,11 @@ function isErrorPage({ file }: StaticPage): boolean {
 /** The URL a plain static host serves the file from, encoded as core encodes mirrors. */
 function pageUrl({ file }: StaticPage): string {
   const url = new URL('https://site.invalid');
-  url.pathname = file.replace(/(^|\/)index\.html$/, '$1').replace(/%/g, '%25');
+  // The setter would read a backslash, legal in POSIX file names, as a slash.
+  url.pathname = file
+    .replace(/(^|\/)index\.html$/, '$1')
+    .replace(/%/g, '%25')
+    .replace(/\\/g, '%5C');
   return url.pathname;
 }
 

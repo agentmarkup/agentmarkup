@@ -579,6 +579,187 @@ describe('@agentmarkup/next', () => {
     ]);
   });
 
+  it.each(['files', 'outputs'])(
+    'CORE-HEADERS-PATH: a page named *.html or alice?x.html adds no wildcard rule and no foreign content (from %s)',
+    async (source) => {
+      const page = (text: string) => `<html><head><title>T</title></head><body><main><p>${text}</p></main></body></html>`;
+      const pages = {
+        'alice.html': page('Alice text.'),
+        'alice?x.html': page('Mallory question.'),
+        'bob.html': page('Bob text.'),
+        'bob#x.html': page('Mallory hash.'),
+        '*.html': page('Star text.'),
+        'zz/%2e%2e/bob.html': page('Mallory dots.'),
+        // No such file name exists on Windows.
+        ...(process.platform === 'win32' ? {} : { 'zz/..\\alice.html': page('Mallory backslash.') }),
+      };
+      const root = await createFixture(
+        Object.fromEntries(Object.entries(pages).map(([file, html]) => [`out/${file}`, html]))
+      );
+      const consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+
+      const result = await processNextBuildOutput(
+        {
+          site: 'https://example.com',
+          name: 'Example',
+          markdownPages: { enabled: true },
+          llmsFullTxt: { enabled: true },
+          llmsTxt: { sections: [{ title: 'People', entries: [
+            { title: 'Alice', url: '/alice' },
+            { title: 'Bob', url: '/bob' },
+          ] }] },
+        },
+        {
+          projectDir: root,
+          nextConfig: { output: 'export' },
+          outputs: source === 'files' ? undefined : {
+            staticFiles: Object.keys(pages).map((file) => ({
+              filePath: join(root, 'out', file),
+              pathname: `/${file.replace(/\.html$/, '')}`,
+            })),
+          },
+        }
+      );
+
+      const headers = await readFile(join(root, 'out', '_headers'), 'utf8');
+      expect(headers.split('\n').filter((line) => /^[^#\s]/.test(line))).toEqual(['/alice.md', '/bob.md']);
+      expect(result.markdownCanonicalHeadersCount).toBe(2);
+      const full = await readFile(join(root, 'out', 'llms-full.txt'), 'utf8');
+      expect(full).toContain('Alice text.');
+      expect(full).toContain('Bob text.');
+      expect(full).not.toContain('Mallory');
+      expect(await readFile(join(root, 'out', 'alice.md'), 'utf8')).toContain('Alice text.');
+      expect(await readFile(join(root, 'out', 'bob.md'), 'utf8')).toContain('Bob text.');
+      expect(await readFile(join(root, 'out', '*.md'), 'utf8')).toContain('Star text.');
+      const report = consoleSpy.mock.calls.flat().join('\n');
+      expect(report).toContain('Markdown mirror /*.md gets no canonical Link rule');
+      expect(report.match(/no Markdown mirror, llms-full\.txt content or _headers rule/g)).toHaveLength(Object.values(pages).filter((html) => html.includes('Mallory')).length);
+    }
+  );
+
+  // A backslash separates folders on Windows, so no such file name exists there.
+  it.skipIf(process.platform === 'win32').each(['docs\\secret', '(x)\\docs\\secret'])(
+    'CORE-HEADERS-PATH: a file named %s does not take over the page docs/secret',
+    async (name) => {
+      const page = (text: string) => `<html><head><title>T</title></head><body><main><p>${text}</p></main></body></html>`;
+      const root = await createFixture({
+        'out/docs/secret.html': page('Secret text.'),
+        [`out/${name}.html`]: page('Mallory page.'),
+        [`out/${name}.md`]: '# Mallory\n\nHand-written mirror.\n',
+      });
+      const consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+      await processNextBuildOutput(
+        {
+          site: 'https://example.com',
+          name: 'Example',
+          markdownPages: { enabled: true },
+          llmsFullTxt: { enabled: true },
+          llmsTxt: { sections: [{ title: 'Pages', entries: [{ title: 'Secret', url: '/docs/secret' }] }] },
+        },
+        { projectDir: root, nextConfig: { output: 'export' } }
+      );
+      expect(await readFile(join(root, 'out', 'docs/secret.md'), 'utf8')).toContain('Secret text.');
+      const full = await readFile(join(root, 'out', 'llms-full.txt'), 'utf8');
+      expect(full).toContain('Secret text.');
+      expect(full).not.toMatch(/Mallory|Hand-written/);
+      expect(consoleSpy.mock.calls.flat().join('\n')).toContain('cannot be addressed as written');
+    }
+  );
+
+  it.each(['files', 'outputs'])(
+    'CORE-DUPURL: a file that resolves to the URL of another page gets no mirror, link, rule or entry (from %s)',
+    async (source) => {
+      const page = (text: string) => `<html><head><title>T</title></head><body><main><p>${text}</p></main></body></html>`;
+      const pages = {
+        'a%20b.html': page('Mallory space.'),
+        'a b.html': page('Space text.'),
+        'caf%C3%A9.html': page('Mallory accent.'),
+        'caf\u00e9.html': page('Accent text.'),
+        'team/.html': page('Mallory team.'),
+        'team.html': page('Team text.'),
+      };
+      const root = await createFixture(
+        Object.fromEntries(Object.entries(pages).map(([file, html]) => [`out/${file}`, html]))
+      );
+      const consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+      await processNextBuildOutput(
+        {
+          site: 'https://example.com',
+          name: 'Example',
+          markdownPages: { enabled: true },
+          llmsFullTxt: { enabled: true },
+          llmsTxt: { sections: [{ title: 'Pages', entries: [
+            { title: 'Space', url: '/a b' },
+            { title: 'Accent', url: '/caf\u00e9' },
+            { title: 'Team', url: '/team' },
+          ] }] },
+        },
+        {
+          projectDir: root,
+          nextConfig: { output: 'export' },
+          outputs: source === 'files' ? undefined : {
+            staticFiles: Object.keys(pages).map((file) => ({ filePath: join(root, 'out', file), pathname: `/${file}` })),
+          },
+        }
+      );
+
+      const headers = await readFile(join(root, 'out', '_headers'), 'utf8');
+      expect(headers.split('\n').filter((line) => /^[^#\s]/.test(line)).sort()).toEqual([
+        '/a b.md', '/caf\u00e9.md', '/team.md',
+      ]);
+      const full = await readFile(join(root, 'out', 'llms-full.txt'), 'utf8');
+      for (const text of ['Space text.', 'Accent text.', 'Team text.']) expect(full).toContain(text);
+      expect(full).not.toContain('Mallory');
+      for (const [file, html] of Object.entries(pages)) {
+        const written = await readFile(join(root, 'out', file), 'utf8');
+        expect(written.includes('text/markdown'), file).toBe(!html.includes('Mallory'));
+      }
+      const report = consoleSpy.mock.calls.flat().join('\n');
+      expect(report).toContain('has the same URL as /a b');
+      expect(report).toContain('has the same URL as /caf\u00e9');
+      expect(report).toContain('or is only ".html"');
+    }
+  );
+
+  it('CORE-HEADERS-PATH: a page file name with a line break does not stop the build', async () => {
+    const root = await createFixture({
+      'out/a.html': '<main><p>Plain text.</p></main>',
+      'out/a\nb.html': '<main><p>Break text.</p></main>',
+    });
+    const consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const result = await processNextBuildOutput(
+      { site: 'https://example.com', name: 'Example', markdownPages: { enabled: true } },
+      { projectDir: root, nextConfig: { output: 'export' } }
+    );
+    expect(result.markdownCanonicalHeadersCount).toBe(1);
+    expect(consoleSpy.mock.calls.flat().join('\n')).toContain('cannot be addressed as written');
+  });
+
+  it('a page over the mirror length limit gets no alternate link, rule or content', async () => {
+    const page = (text: string, tail = '') => `<html><head><title>T</title></head><body><main><p>${text}</p></main>${tail}</body></html>`;
+    const filler = `<!--${'x'.repeat(16 * 1024 * 1024)}-->`;
+    const root = await createFixture({
+      'out/index.html': page('Home text.'),
+      'out/long.html': page('Long text.', filler),
+      'out/kept.html': page('Kept text.', filler),
+      'out/kept.md': '# Kept\n\nHand-written mirror.\n',
+    });
+    const consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    await processNextBuildOutput(
+      { site: 'https://example.com', name: 'Example', markdownPages: { enabled: true } },
+      { projectDir: root, nextConfig: { output: 'export' } }
+    );
+    expect(await readFile(join(root, 'out/index.html'), 'utf8')).toContain('text/markdown');
+    expect(await readFile(join(root, 'out/long.html'), 'utf8')).not.toContain('text/markdown');
+    expect(await readFile(join(root, 'out/kept.html'), 'utf8')).toContain('href="/kept.md"');
+    const headers = await readFile(join(root, 'out/_headers'), 'utf8');
+    expect(headers).toContain('\n/kept.md\n');
+    expect(headers).not.toContain('long');
+    const report = consoleSpy.mock.calls.flat().join('\n');
+    expect(report.match(/longer than 16 Mi characters/g)).toHaveLength(1);
+    expect(report).not.toContain('missing a markdown alternate link');
+  });
+
   it('preserves existing machine-readable files unless replacement is enabled', async () => {
     const root = await createFixture({
       'out/index.html': '<html><head><title>Home</title></head><body><main><h1>Home</h1><p>Welcome.</p></main></body></html>',

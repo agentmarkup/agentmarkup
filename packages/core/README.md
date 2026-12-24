@@ -20,9 +20,11 @@ The helpers are coexistence-friendly: `patchRobotsTxt()` leaves matching manual 
 
 When `markdownPages.enabled` is on, `generateLlmsTxt()` prefers same-site markdown mirror URLs for page entries by default so agents discover the cleaner fetch path first. This is usually most useful when the raw HTML is thin or noisy. Set `llmsTxt.preferMarkdownMirrors: false` to keep HTML URLs in `llms.txt`.
 
-Markdown mirrors render HTML tables as GFM pipe tables. A cell that spans several columns is followed by empty cells, and `rowspan` is not handled.
+Markdown mirrors render HTML tables as GFM pipe tables. A cell that spans several columns is followed by empty cells, and `rowspan` is not handled. A page longer than 16 Mi characters gets a warning and no generated mirror, so nothing links to one.
 
 `markdownPages.exclude` takes page paths that should not get a mirror, matched the same way as `pages[].path`. Use it for pages that exist but are not content an agent should fetch - a `404` page is the common case, since mirroring one publishes a URL that answers 200 with "not found" text and canonicalises to a URL that 404s. Excluded pages are skipped everywhere consistently: no `.md` file, no `text/markdown` alternate link, no canonical `Link` header, no markdown URL in `llms.txt`, and no "missing mirror" validation warning.
+
+Three kinds of page file names are handled with a warning. A page with `?`, `#`, a backslash, a control character or a `.` or `..` segment in its file name, or a file name that ends in `.html.html` or is only `.html`, gets no mirror, because its path would be read as the path of another page. When two files have the same URL, such as `a b.html` and `a%20b.html` or `docs.html` and `docs/index.html`, only one gets a mirror: a lower-case `index.html` before `INDEX.html`, then the name without percent-escapes, then the shorter one. Percent-escapes are compared decoded, so `do%63s.html` has the URL of `docs.html` and `docs/%69ndex.html` that of `docs/index.html`. A page with `*` or `:` in its mirror path keeps the mirror but gets no canonical `Link` rule in `_headers`, where those characters are wildcards and placeholders.
 
 ```ts
 import {

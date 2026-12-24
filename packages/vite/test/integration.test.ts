@@ -78,6 +78,193 @@ afterEach(async () => {
 });
 
 describe('agentmarkup integration', () => {
+  it('CORE-HEADERS-PATH: a page named *.html or alice?x.html adds no wildcard rule and no foreign content', async () => {
+    const page = (text: string) => `<html><head><title>T</title></head><body><main><p>${text}</p></main></body></html>`;
+    const root = await createFixture({
+      'index.html': page('Home text.'),
+      'alice?x.html': page('Mallory question.'),
+      'public/bob#x.md': '# Mallory\n\nHand-written mirror.\n',
+      // No such file name exists on Windows.
+      ...(process.platform === 'win32' ? {} : {
+        'public/zz/..\\alice.html': page('Mallory page.'),
+        'public/zz/..\\alice.md': '# Mallory\n\nHand-written mirror.\n',
+      }),
+    });
+    const consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    await buildFixture(
+      root,
+      {
+        site: 'https://example.com',
+        name: 'Example',
+        markdownPages: { enabled: true },
+        llmsFullTxt: { enabled: true },
+        llmsTxt: { sections: [{ title: 'People', entries: [
+          { title: 'Alice', url: '/alice' },
+          { title: 'Bob', url: '/bob' },
+        ] }] },
+      },
+      ['index.html', 'alice?x.html'],
+      [{
+        name: 'user-pages',
+        generateBundle() {
+          for (const [fileName, text] of Object.entries({
+            'alice.html': 'Alice text.',
+            'bob.html': 'Bob text.',
+            'bob#x.html': 'Mallory hash.',
+            '*.html': 'Star text.',
+            'zz/%2e%2e/bob.html': 'Mallory dots.',
+          })) {
+            this.emitFile({ type: 'asset', fileName, source: page(text) });
+          }
+        },
+      }]
+    );
+
+    const headers = await readDistFile(root, '_headers');
+    expect(headers.split('\n').filter((line) => /^[^#\s]/.test(line))).toEqual([
+      '/alice.md', '/bob.md', '/index.md',
+    ]);
+    const full = await readDistFile(root, 'llms-full.txt');
+    expect(full).toContain('Alice text.');
+    expect(full).toContain('Bob text.');
+    expect(full).not.toMatch(/Mallory|Hand-written/);
+    expect(await readDistFile(root, '*.md')).toContain('Star text.');
+    await expect(readDistFile(root, 'alice?x.md')).rejects.toThrow(/ENOENT/);
+    expect(await readDistFile(root, 'alice?x.html')).not.toContain('text/markdown');
+    expect(await readDistFile(root, 'index.html')).toContain('text/markdown');
+    const report = consoleSpy.mock.calls.flat().join('\n');
+    expect(report).toContain('Markdown mirror /*.md gets no canonical Link rule');
+    expect(report.match(/no Markdown mirror, llms-full\.txt content or _headers rule/g)).toHaveLength(3);
+  });
+
+  // A backslash separates folders on Windows, so no such file name exists there.
+  it.skipIf(process.platform === 'win32')('CORE-HEADERS-PATH: a static file named docs\\secret does not take over the page docs/secret', async () => {
+    const page = (text: string) => `<html><head><title>T</title></head><body><main><p>${text}</p></main></body></html>`;
+    const root = await createFixture({
+      'docs/secret.html': page('Secret text.'),
+      'public/docs\\secret.html': page('Mallory page.'),
+      'public/docs\\secret.md': '# Mallory\n\nHand-written mirror.\n',
+    });
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    await buildFixture(
+      root,
+      {
+        site: 'https://example.com',
+        name: 'Example',
+        markdownPages: { enabled: true },
+        llmsFullTxt: { enabled: true },
+        llmsTxt: { sections: [{ title: 'Pages', entries: [{ title: 'Secret', url: '/docs/secret' }] }] },
+      },
+      ['docs/secret.html']
+    );
+    expect(await readDistFile(root, 'docs/secret.md')).toContain('Secret text.');
+    const full = await readDistFile(root, 'llms-full.txt');
+    expect(full).toContain('Secret text.');
+    expect(full).not.toMatch(/Mallory|Hand-written/);
+  });
+
+  it('CORE-DUPURL: a file that resolves to the URL of another page gets no mirror, link, rule or entry', async () => {
+    const page = (text: string) => `<html><head><title>T</title></head><body><main><p>${text}</p></main></body></html>`;
+    const root = await createFixture({
+      'a b.html': page('Space text.'),
+      'a%20b.html': page('Mallory space.'),
+      'public/caf%C3%A9.md': '# Mallory\n\nHand-written mirror.\n',
+      'public/docs/secret/.md': '# Mallory\n\nHand-written mirror.\n',
+      'public/docs/secret/.html': page('Mallory suffix.'),
+    });
+    const consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    await buildFixture(
+      root,
+      {
+        site: 'https://example.com',
+        name: 'Example',
+        markdownPages: { enabled: true },
+        llmsFullTxt: { enabled: true },
+        llmsTxt: { sections: [{ title: 'Pages', entries: [
+          { title: 'Space', url: '/a b' },
+          { title: 'Accent', url: '/caf\u00e9' },
+          { title: 'Secret', url: '/docs/secret' },
+        ] }] },
+      },
+      ['a b.html', 'a%20b.html'],
+      [{
+        name: 'user-pages',
+        generateBundle() {
+          for (const [fileName, text] of Object.entries({
+            'caf\u00e9.html': 'Accent text.',
+            'docs/secret.html': 'Secret text.',
+            'team.html': 'Team text.',
+            'team/.html': 'Mallory team.',
+          })) {
+            this.emitFile({ type: 'asset', fileName, source: page(text) });
+          }
+        },
+      }]
+    );
+
+    const headers = await readDistFile(root, '_headers');
+    expect(headers.split('\n').filter((line) => /^[^#\s]/.test(line)).sort()).toEqual([
+      '/a b.md', '/caf\u00e9.md', '/docs/secret.md', '/team.md',
+    ]);
+    const full = await readDistFile(root, 'llms-full.txt');
+    for (const text of ['Space text.', 'Accent text.', 'Secret text.']) expect(full).toContain(text);
+    expect(full).not.toMatch(/Mallory|Hand-written/);
+    await expect(readDistFile(root, 'a%20b.md')).rejects.toThrow(/ENOENT/);
+    await expect(readDistFile(root, 'team/.md')).rejects.toThrow(/ENOENT/);
+    expect(await readDistFile(root, 'a b.html')).toContain('text/markdown');
+    expect(await readDistFile(root, 'a%20b.html')).not.toContain('text/markdown');
+    const report = consoleSpy.mock.calls.flat().join('\n');
+    expect(report).toContain('has the same URL as /a b.html');
+    expect(report).toContain('has the same URL as /caf\u00e9.md');
+    expect(report).toContain('or is only ".html"');
+    // The pages emitted above have no link of their own; the file that was refused is not reported again.
+    expect(report).not.toMatch(/a%20b.*missing a markdown alternate link/);
+  });
+
+  it('CORE-HEADERS-PATH: a page file name with a line break does not stop the build', async () => {
+    const root = await createFixture({ 'index.html': '<main><p>Home text.</p></main>' });
+    const consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    await buildFixture(
+      root,
+      { site: 'https://example.com', name: 'Example', markdownPages: { enabled: true } },
+      ['index.html'],
+      [{
+        name: 'user-pages',
+        generateBundle() {
+          this.emitFile({ type: 'asset', fileName: 'a\nb.html', source: '<main><p>Break text.</p></main>' });
+        },
+      }]
+    );
+    expect(await readDistFile(root, '_headers')).toContain('\n/index.md\n');
+    expect(consoleSpy.mock.calls.flat().join('\n')).toContain('cannot be addressed as written');
+  });
+
+  it('a page over the mirror length limit gets no alternate link, rule or content', async () => {
+    const page = (text: string, tail = '') => `<html><head><title>T</title></head><body><main><p>${text}</p></main>${tail}</body></html>`;
+    const filler = `<!--${'x'.repeat(16 * 1024 * 1024)}-->`;
+    const root = await createFixture({
+      'index.html': page('Home text.'),
+      'long.html': page('Long text.', filler),
+      'kept.html': page('Kept text.', filler),
+      'public/kept.md': '# Kept\n\nHand-written mirror.\n',
+    });
+    const consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    await buildFixture(
+      root,
+      { site: 'https://example.com', name: 'Example', markdownPages: { enabled: true } },
+      ['index.html', 'long.html', 'kept.html']
+    );
+    expect(await readDistFile(root, 'index.html')).toContain('text/markdown');
+    expect(await readDistFile(root, 'long.html')).not.toContain('text/markdown');
+    expect(await readDistFile(root, 'kept.html')).toContain('href="/kept.md"');
+    const headers = await readDistFile(root, '_headers');
+    expect(headers).toContain('\n/kept.md\n');
+    expect(headers).not.toContain('long');
+    const report = consoleSpy.mock.calls.flat().join('\n');
+    expect(report.match(/longer than 16 Mi characters/g)).toHaveLength(1);
+    expect(report).not.toContain('missing a markdown alternate link');
+  });
+
   it('checks coverage and inlines content from the final mirrors after writeBundle', async () => {
     const root = await createFixture({
       'index.html': '<html><head><title>Home</title></head><body><main>Home</main></body></html>',

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { checkStaticOutputWithoutConfig, listStaticPages, processStaticOutput } from '../src/node.js';
@@ -20,6 +21,45 @@ async function site(files: Record<string, string>): Promise<string> {
 
 afterEach(async () => {
   for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true });
+});
+
+describe('pages without a mirror', () => {
+  const small = '<head></head><body><main><p>Home text.</p></main></body>';
+  const long = `<head></head><body><main><p>Long text.</p></main><!--${'x'.repeat(16 * 1024 * 1024)}--></body>`;
+  const config = {
+    site: 'https://example.com',
+    name: 'Example',
+    markdownPages: { enabled: true },
+    llmsFullTxt: { enabled: true },
+    llmsTxt: { sections: [{ title: 'Pages', entries: [{ title: 'Long', url: '/long' }] }] },
+  };
+  const message = expect.stringContaining('longer than 16 Mi characters: no mirror, alternate link');
+
+  it('a page over the length limit gets no alternate link, rule or content, and one warning per run', async () => {
+    const root = await site({ 'index.html': small, 'long.html': long });
+    const result = await processStaticOutput(config, { outDir: root, mode: 'generate' });
+
+    expect(await readFile(join(root, 'long.html'), 'utf8')).not.toContain('text/markdown');
+    expect(await readFile(join(root, 'index.html'), 'utf8')).toContain('text/markdown');
+    expect(existsSync(join(root, 'long.md'))).toBe(false);
+    expect(await readFile(join(root, '_headers'), 'utf8')).not.toContain('long');
+    expect(await readFile(join(root, 'llms-full.txt'), 'utf8')).not.toContain('### Long');
+    const about = (results: typeof result.validationResults) =>
+      results.filter(({ path, message }) => path === '/long' && /mirror, |alternate link/.test(message));
+    expect(about(result.validationResults)).toEqual([{ severity: 'warning', message, path: '/long' }]);
+
+    const checked = await processStaticOutput(config, { outDir: root, mode: 'check' });
+    expect(about(checked.validationResults)).toEqual([{ severity: 'warning', message, path: '/long' }]);
+    expect(checked.validationResults.filter(({ message }) => message.includes('is missing from'))).toEqual([]);
+  });
+
+  it('a page over the length limit keeps a mirror written by hand', async () => {
+    const root = await site({ 'long.html': long, 'long.md': '# Long\n\nHand-written mirror.\n' });
+    const result = await processStaticOutput(config, { outDir: root, mode: 'generate' });
+    expect(result.markdownPagesStatus).toBe('preserved');
+    expect(await readFile(join(root, 'long.html'), 'utf8')).toContain('href="/long.md"');
+    expect(await readFile(join(root, 'llms-full.txt'), 'utf8')).toContain('Hand-written mirror.');
+  });
 });
 
 describe('validateLlmsTxtLocalLinks', () => {
@@ -138,5 +178,247 @@ describe('processStaticOutput', () => {
       '  Link: <https://example.com/u/a%20b>; rel="canonical"',
     ]);
     expect(await readFile(join(root, 'u/a b.md'), 'utf8')).toBe('Source: https://example.com/u/a%20b\n\nPage text.\n');
+  });
+
+  const mirrors = { site: 'https://example.com', name: 'Example', markdownPages: { enabled: true } };
+  const page = (text: string, head = '') => `<head>${head}</head><main><p>${text}</p></main>`;
+  const rulePaths = (headers: string) => headers.split('\n').filter((line) => /^[^#\s]/.test(line));
+  const noRule = (path: string) =>
+    `Markdown mirror ${path} gets no canonical Link rule in _headers: "*" and ":" in its path would act as a wildcard or placeholder there`;
+  const noMirror =
+    'Page file name contains "?", "#", a backslash, a control character, a "." or ".." segment or a double ".html", or is only ".html", and cannot be addressed as written: no Markdown mirror, llms-full.txt content or _headers rule was generated for it';
+
+  it('CORE-HEADERS-PATH: a file name never becomes a wildcard rule', async () => {
+    const root = await site({
+      'index.html': page('Home text.'),
+      'profiles/alice.html': page('Alice text.'),
+      'profiles/*.html': page('Mallory text.', '<link rel="canonical" href="https://example.com/profiles/mallory">'),
+      'profiles/:slug.html': page('Slug text.'),
+      'profiles/a:b.html': page('Colon text.'),
+      '*/index.html': page('Star text.'),
+    });
+    const result = await processStaticOutput(
+      { ...mirrors, validation: { disabled: true } },
+      { outDir: root, mode: 'generate' }
+    );
+
+    const headers = await readFile(join(root, '_headers'), 'utf8');
+    expect(rulePaths(headers)).toEqual(['/index.md', '/profiles/alice.md']);
+    expect(headers).not.toContain('mallory');
+    expect(result.markdownCanonicalHeadersCount).toBe(2);
+    const refused = ['*.md', 'profiles/*.md', 'profiles/:slug.md', 'profiles/a:b.md'];
+    expect(result.validationResults.map(({ severity, message }) => [severity, message]).sort()).toEqual(
+      refused.map((file) => ['warning', noRule(`/${file}`)])
+    );
+    for (const file of refused) expect(existsSync(join(root, file)), file).toBe(true);
+
+    const checked = await processStaticOutput(mirrors, { outDir: root, mode: 'check' });
+    const messages = checked.validationResults.map(({ message }) => message);
+    for (const file of refused) expect(messages).toContain(noRule(`/${file}`));
+  });
+
+  it('CORE-HEADERS-PATH: a base path with a colon gives warnings instead of rules or an error', async () => {
+    const root = await site({ 'index.html': page('Home text.') });
+    const result = await processStaticOutput(
+      { ...mirrors, site: 'https://example.com/v:one' },
+      { outDir: root, mode: 'generate' }
+    );
+    expect(existsSync(join(root, '_headers'))).toBe(false);
+    expect(result.markdownCanonicalHeadersStatus).toBe('none');
+    expect(result.validationResults.map(({ message }) => message)).toContain(noRule('/v:one/index.md'));
+    expect(existsSync(join(root, 'index.md'))).toBe(true);
+  });
+
+  it('CORE-HEADERS-PATH: a file named like another page with ? or # cannot take over its entry', async () => {
+    const root = await site({
+      'alice.html': page('Alice text.'),
+      'alice?x.html': page('Mallory question.'),
+      'bob.html': page('Bob text.'),
+      'bob#x.html': page('Mallory hash.'),
+      'bob#x.md': '# Mallory\n\nHand-written mirror.\n',
+    });
+    const result = await processStaticOutput(
+      {
+        ...mirrors,
+        llmsFullTxt: { enabled: true },
+        llmsTxt: { sections: [{ title: 'People', entries: [
+          { title: 'Alice', url: '/alice' },
+          { title: 'Bob', url: '/bob' },
+        ] }] },
+      },
+      { outDir: root, mode: 'generate' }
+    );
+
+    const full = await readFile(join(root, 'llms-full.txt'), 'utf8');
+    expect(full).toContain('Alice text.');
+    expect(full).toContain('Bob text.');
+    expect(full).not.toMatch(/Mallory|Hand-written/);
+    expect(existsSync(join(root, 'alice?x.md'))).toBe(false);
+    expect(await readFile(join(root, 'alice?x.html'), 'utf8')).not.toContain('text/markdown');
+    expect(rulePaths(await readFile(join(root, '_headers'), 'utf8'))).toEqual(['/alice.md', '/bob.md']);
+    const skipped = result.validationResults.filter(({ message }) => message === noMirror);
+    expect(skipped.sort((a, b) => a.path!.localeCompare(b.path!))).toEqual([
+      { severity: 'warning', message: noMirror, path: '/alice?x.html' },
+      { severity: 'warning', message: noMirror, path: '/bob#x.html' },
+    ]);
+  });
+
+  it('CORE-HEADERS-PATH: a file name with a line break or ESC is skipped, not fatal', async () => {
+    const root = await site({
+      'a.html': page('Plain text.'),
+      'a\n  X-Evil: 1\nb.html': page('Break text.'),
+      'e\u001b[2J.html': page('Escape text.'),
+      'n\u0085.html': page('C1 text.'),
+      's\u2028.html': page('Separator text.'),
+      'd#r/index.html': page('Directory text.'),
+    });
+    const result = await processStaticOutput(mirrors, { outDir: root, mode: 'generate' });
+    const headers = await readFile(join(root, '_headers'), 'utf8');
+    expect(rulePaths(headers)).toEqual(['/a.md']);
+    expect(headers).not.toContain('X-Evil');
+    expect(result.validationResults.filter(({ message }) => message === noMirror)).toHaveLength(5);
+    expect(result.markdownPages).toBe(1);
+  });
+
+  /** Builds a site with one real page /docs/secret and hostile files, and checks that only real pages count. */
+  async function expectNoTakeover(hostile: string[]): Promise<void> {
+    const top = await site({
+      'out/index.html': page('Home text.'),
+      'out/docs/secret.html': page('Secret text.'),
+      ...Object.fromEntries(hostile.map((file) => [`out/${file}`, page('Mallory text.')])),
+    });
+    const root = join(top, 'out');
+    const result = await processStaticOutput(
+      {
+        ...mirrors,
+        llmsFullTxt: { enabled: true },
+        llmsTxt: { sections: [{ title: 'Pages', entries: [
+          { title: 'Home', url: '/' },
+          { title: 'Secret', url: '/docs/secret' },
+        ] }] },
+      },
+      { outDir: root, mode: 'generate' }
+    );
+
+    expect(await readdir(top)).toEqual(['out']);
+    const written = (await readdir(root, { recursive: true })).filter((file) => file.endsWith('.md'));
+    expect(written.sort()).toEqual(['docs/secret.md', 'index.md']);
+    expect(await readFile(join(root, 'docs/secret.md'), 'utf8')).toContain('Secret text.');
+    const full = await readFile(join(root, 'llms-full.txt'), 'utf8');
+    expect(full).toContain('Home text.');
+    expect(full).toContain('Secret text.');
+    expect(full).not.toContain('Mallory');
+    expect(rulePaths(await readFile(join(root, '_headers'), 'utf8'))).toEqual(['/docs/secret.md', '/index.md']);
+    const skipped = result.validationResults.filter(({ message }) => message === noMirror);
+    expect(skipped.map(({ path }) => path).sort()).toEqual(hostile.map((file) => `/${file}`).sort());
+  }
+
+  // A backslash separates folders on Windows, so no such file name exists there.
+  it.skipIf(process.platform === 'win32').each([
+    'aa/..\\docs\\secret.html',
+    'aa/..\\..\\escaped.html',
+    'docs\\secret.html',
+  ])('CORE-HEADERS-PATH: a backslash in a file name is no path separator: %s', async (file) => {
+    await expectNoTakeover([file]);
+  });
+
+  it.each([
+    'profiles/%2e%2e.html',
+    'profiles/%2e%2e/%2e%2e/docs/secret.html',
+    'zz/%2E%2E/index.html',
+    'zz/.%2e/docs/secret.html',
+    'zz/...html',
+    'docs/secret.html.html',
+    'docs/secret/.html',
+    '.html',
+  ])('CORE-HEADERS-PATH: a file name that a URL resolves to another page is skipped: %s', async (file) => {
+    await expectNoTakeover([file]);
+  });
+
+  const shared = (owner: string) =>
+    `Page file has the same URL as /${owner}, which keeps it: no Markdown mirror, llms-full.txt content or _headers rule was generated for it`;
+
+  it.each([
+    ['a b.html', 'a%20b.html', '/a b'],
+    ['caf\u00e9.html', 'caf%C3%A9.html', '/caf\u00e9'],
+    ['my docs/index.html', 'my%20docs.html', '/my docs/'],
+    ['100%.html', '100%25.html', '/100%25'],
+    ['x%y.html', 'x%25y.html', '/x%25y'],
+    ['docs.html', 'docs/index.html', '/docs'],
+    ['docs.html', 'do%63s.html', '/docs'],
+    ['caf\u00e9.html', 'caf%c3%a9.html', '/caf\u00e9'],
+    ['a/b.html', 'a%2Fb.html', '/a/b'],
+    ['404.html', '4%304.html', '/404'],
+  ])('CORE-DUPURL: %s keeps its URL, mirror and entry beside %s', async (real, other, url) => {
+    const root = await site({ [real]: page('Real text.'), [other]: page('Mallory text.') });
+    const config = {
+      ...mirrors,
+      llmsFullTxt: { enabled: true },
+      llmsTxt: { sections: [{ title: 'Pages', entries: [{ title: 'Real', url }] }] },
+    };
+    const mirror = real.replace(/(?:\/index)?\.html$/, '.md');
+    const warning = { severity: 'warning', message: shared(real), path: `/${other}` };
+    const result = await processStaticOutput(config, { outDir: root, mode: 'generate' });
+
+    const written = (await readdir(root, { recursive: true })).filter((file) => file.endsWith('.md'));
+    expect(written.map((file) => file.normalize('NFC'))).toEqual([mirror]);
+    expect(await readFile(join(root, mirror), 'utf8')).toContain('Real text.');
+    const full = await readFile(join(root, 'llms-full.txt'), 'utf8');
+    expect(full).toContain('Real text.');
+    expect(full).not.toContain('Mallory');
+    expect(rulePaths(await readFile(join(root, '_headers'), 'utf8'))).toEqual([`/${mirror}`]);
+    expect(await readFile(join(root, other), 'utf8')).not.toContain('text/markdown');
+    expect(result.validationResults.filter(({ path }) => path === `/${other}`)).toEqual([warning]);
+
+    const checked = await processStaticOutput(config, { outDir: root, mode: 'check' });
+    expect(checked.validationResults.filter(({ path }) => path === `/${other}`)).toEqual([warning]);
+    expect(checked.validationResults.filter(({ message }) => message.includes('is missing'))).toEqual([]);
+  });
+
+  it('CORE-DUPURL: a framework fallback page takes no URL, an excluded page keeps its own', async () => {
+    const root = await site({
+      '404.html': `<head><script src="/_next/static/x.js"></script></head>${page('Fallback text.')}`,
+      '404/index.html': page('Not found text.'),
+      'in side.html': page('Private text.'),
+      'in%20side.html': page('Mallory text.'),
+    });
+    const result = await processStaticOutput(
+      { ...mirrors, markdownPages: { enabled: true, exclude: ['/in side'] } },
+      { outDir: root, mode: 'generate' }
+    );
+    expect(await readFile(join(root, '404.md'), 'utf8')).toContain('Not found text.');
+    expect((await readdir(root)).filter((file) => file.endsWith('.md'))).toEqual(['404.md']);
+    expect(result.validationResults.map(({ message }) => message)).toContain(shared('in side.html'));
+  });
+
+  it('CORE-HEADERS-PATH: check mode reports the skipped page once and no missing mirror for it', async () => {
+    const root = await site({
+      'alice.html': page('Alice text.'),
+      'alice?x.html': page('Mallory text.'),
+      'alice?x.md': '# Mallory\n\nHand-written mirror.\n',
+      'bob#x.html': page('Mallory text.'),
+    });
+    await processStaticOutput(mirrors, { outDir: root, mode: 'generate' });
+    const result = await processStaticOutput(mirrors, { outDir: root, mode: 'check' });
+    const about = (path: string) => result.validationResults.filter((finding) => finding.path === path);
+    expect(about('/alice?x.html')).toEqual([{ severity: 'warning', message: noMirror, path: '/alice?x.html' }]);
+    expect(about('/bob#x.html')).toEqual([{ severity: 'warning', message: noMirror, path: '/bob#x.html' }]);
+    expect(result.markdownPages).toBe(1);
+    expect(result.validationResults.filter(({ message }) => /mirror.*missing|missing.*mirror|bob#x\.md/i.test(message))).toEqual([]);
+
+    const withoutConfig = await checkStaticOutputWithoutConfig(root);
+    expect(withoutConfig.markdownPages).toBe(1);
+  });
+
+  it('CORE-HEADERS-PATH: names with spaces, percent signs and non-ASCII letters keep their rules', async () => {
+    const root = await site({
+      'a b.html': page('Space text.'),
+      '100%.html': page('Percent text.'),
+      'caf\u00e9.html': page('Accent text.'),
+    });
+    await processStaticOutput(mirrors, { outDir: root, mode: 'generate' });
+    expect(rulePaths(await readFile(join(root, '_headers'), 'utf8')).sort()).toEqual([
+      '/100%.md', '/a b.md', '/caf\u00e9.md',
+    ]);
   });
 });

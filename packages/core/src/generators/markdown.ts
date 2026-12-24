@@ -5,6 +5,7 @@ import { httpUrl, pageUrl } from './canonical-url.js';
 import { collapseLine, decodeReferences, encodeUrl, escapeProse } from './markdown-text.js';
 import { ElementStack, findEndless, isAriaHidden, lacksDoctype, type Attributes, type OpenElement, type PageFacts } from './markdown-elements.js';
 import { renderMarkdown, type Range } from './markdown-walker.js';
+import type { ValidationResult } from '../types.js';
 
 export interface PageMarkdownOptions {
   html: string;
@@ -37,9 +38,24 @@ const MIN_BODY_TEXT = 40;
  */
 export const MAX_PAGE_LENGTH = 16 * 1024 * 1024;
 
+/** True for a page that gets no generated mirror because of its length. */
+export function isPageTooLong(html: string): boolean {
+  return html.length > MAX_PAGE_LENGTH;
+}
+
+/** The finding for a page without a mirror. It reports left-out output, so it is not a lint to disable. */
+export function missingMirrorWarning(pagePath: string): ValidationResult {
+  return {
+    severity: 'warning',
+    message:
+      'Page has no content for a Markdown mirror or is longer than 16 Mi characters: no mirror, alternate link, llms-full.txt content or _headers rule was generated for it',
+    path: pagePath,
+  };
+}
+
 /** Empty when the page has nothing to show or is longer than `MAX_PAGE_LENGTH`: callers write no mirror then. */
 export function generatePageMarkdown(options: PageMarkdownOptions): string {
-  if (options.html.length > MAX_PAGE_LENGTH) {
+  if (isPageTooLong(options.html)) {
     return '';
   }
   const outline = scanPage(options.html);

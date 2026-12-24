@@ -689,6 +689,15 @@ describe('@agentmarkup/cli init', () => {
     expect(await snapshot(root)).toEqual(before);
   });
 
+  it.skipIf(process.platform === 'win32')('CORE-HEADERS-PATH: a backslash in a file name is not a slash in its URL', async () => {
+    const { root } = await createFixture({ ...FILES, 'site/x/..\\about.html': page('Mallory') });
+    expect(await run(['init', 'site', ...SITE], { cwd: root })).toBe(0);
+    const { config } = await loadConfig({ cwd: root });
+    const entries = config.llmsTxt!.sections[0].entries;
+    expect(entries.filter(({ url }) => url === '/about.html').map(({ title }) => title)).toEqual(['About us']);
+    expect(entries.find(({ title }) => title === 'Mallory')?.url).toBe('/x/..%5Cabout.html');
+  });
+
   it('leads to output that passes check --strict', async () => {
     const body = `<p>${'Plenty of useful text about this page. '.repeat(4)}</p></body>`;
     const { root } = await createFixture(

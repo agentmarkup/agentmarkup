@@ -101,6 +101,8 @@ export {
 export {
   generatePageMarkdown,
   generateMarkdownAlternateLink,
+  isPageTooLong,
+  missingMirrorWarning,
   resolveMarkdownCanonicalUrl,
 } from './generators/markdown.js';
 export {
@@ -123,10 +125,14 @@ export {
   generateContentSignalHeaderValue,
   generateContentSignalHeaders,
   generateMarkdownCanonicalHeaders,
+  mirrorPathIssue,
+  mirrorPathWarning,
   patchHeadersFile,
   patchMarkdownCanonicalHeaders,
 } from './generators/headers.js';
-export type { MarkdownCanonicalHeaderEntry } from './generators/headers.js';
+export type { MarkdownCanonicalHeaderEntry, MirrorPathIssue } from './generators/headers.js';
+export { findMirrorOwners, mirrorOwnerWarning } from './generators/mirror-owners.js';
+export type { MirrorFile } from './generators/mirror-owners.js';
 export {
   buildWebSite,
   buildOrganization,
