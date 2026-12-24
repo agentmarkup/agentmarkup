@@ -581,3 +581,159 @@ describe('WRK-IPV6: an IPv6 client is limited by its /64', () => {
     expect(remoteIps).toEqual(['2001:db8:aaaa:bbbb::77'])
   })
 })
+
+describe('TEST-01: Turnstile above the threshold', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  interface SiteverifyCall {
+    url: string
+    method: string | undefined
+    fields: Record<string, string>
+  }
+
+  /** A healthy site plus a siteverify stub, with the siteverify requests recorded. */
+  function installTurnstile(answer: () => Response) {
+    const verifications: SiteverifyCall[] = []
+    const calls = installSite((url, init) => {
+      if (url.hostname !== SITEVERIFY) return undefined
+      verifications.push({
+        url: url.toString(),
+        method: init?.method,
+        fields: Object.fromEntries(new URLSearchParams(String(init?.body))),
+      })
+      return answer()
+    })
+    return { calls, verifications }
+  }
+
+  interface ProtectedBody {
+    protection: { turnstileThreshold: number | null; turnstileVerified: boolean }
+  }
+
+  it('TEST-01: Turnstile is demanded at the threshold and a passing siteverify lets the request through', async () => {
+    const { calls, verifications } = installTurnstile(() => Response.json({ success: true }))
+    const worker = await loadWorker()
+    const env = turnstileEnv({ CHECKS_DB: storingD1() })
+    const ip = '192.0.2.40'
+
+    const below = await sequentially(5, (i) => check(worker, env, ip, `site${i}.example.com`))
+    expect(below.map(({ status }) => status)).toEqual([200, 200, 200, 200, 200])
+    for (const response of below) {
+      expect(((await response.json()) as ProtectedBody).protection).toMatchObject({
+        turnstileThreshold: 5,
+        turnstileVerified: false,
+      })
+    }
+
+    calls.length = 0
+    const demanded = await check(worker, env, ip, 'site6.example.com')
+    expect(demanded.status).toBe(403)
+    expect(await demanded.json()).toEqual({
+      error: 'Additional verification is required before running more checks from this IP.',
+      code: 'verification_required',
+      turnstileRequired: true,
+      turnstileSiteKey: 'site-key',
+      retryAfterSeconds: null,
+    })
+    expect(calls).toEqual([])
+
+    const verified = await worker.fetch(
+      apiRequest('/api/check', { ip, body: { url: 'site6.example.com', turnstileToken: ' good-token ' } }),
+      env
+    )
+    expect(verified.status).toBe(200)
+    expect(((await verified.json()) as ProtectedBody).protection).toMatchObject({
+      turnstileThreshold: 5,
+      turnstileVerified: true,
+    })
+    // The token is sent without the spaces around it.
+    expect(verifications).toEqual([
+      {
+        url: 'https://challenges.cloudflare.com/turnstile/v0/siteverify',
+        method: 'POST',
+        fields: { secret: 'secret-key', response: 'good-token', remoteip: ip },
+      },
+    ])
+    // The token is verified before the target is contacted.
+    expect(calls[0]).toBe(verifications[0].url)
+    expect(calls[1]).toBe('https://site6.example.com/')
+  })
+
+  it('TEST-01: a failing siteverify refuses with the fixed messages', async () => {
+    const rejected = 'Verification failed. Please complete the challenge and try again.'
+    const unavailable = 'Verification could not be completed right now. Please try again in a moment.'
+    const cases: [answer: () => Response, error: string][] = [
+      [() => Response.json({ success: false, 'error-codes': ['invalid-input-response'] }), rejected],
+      // Only the boolean true passes.
+      [() => Response.json({ success: 'true' }), rejected],
+      [
+        () => {
+          throw new Error('siteverify is down')
+        },
+        unavailable,
+      ],
+      [() => new Response('<html>502 Bad Gateway</html>', { status: 502 }), unavailable],
+    ]
+    let answer = cases[0][0]
+    const { calls, verifications } = installTurnstile(() => answer())
+    const worker = await loadWorker()
+    const env = turnstileEnv({ CHECKS_DB: storingD1(), CHECKER_TURNSTILE_THRESHOLD: '1' })
+    expect((await check(worker, env, '192.0.2.41', 'first.example.com')).status).toBe(200)
+    calls.length = 0
+
+    for (const [next, error] of cases) {
+      answer = next
+      const response = await check(worker, env, '192.0.2.41', 'target.example.com', 'some-token')
+      expect(response.status).toBe(403)
+      expect(await response.json()).toMatchObject({ error, code: 'verification_required', turnstileRequired: true })
+    }
+    // Siteverify was asked each time, and the target never.
+    expect(calls).toEqual(verifications.map(({ url }) => url))
+    expect(verifications).toHaveLength(cases.length)
+  })
+
+  it.each([
+    { configured: '0', firstRefused: 2 },
+    { configured: '1', firstRefused: 2 },
+    { configured: '99', firstRefused: 10 },
+    { configured: 'abc', firstRefused: 6 },
+  ])(
+    'TEST-01: CHECKER_TURNSTILE_THRESHOLD is clamped to 1..9 and a GET carries the token in the query ($configured)',
+    async ({ configured, firstRefused }) => {
+      const { verifications } = installTurnstile(() => Response.json({ success: true }))
+      const worker = await loadWorker()
+      const env = turnstileEnv({ CHECKS_DB: storingD1(), CHECKER_TURNSTILE_THRESHOLD: configured })
+      const responses = await sequentially(firstRefused, (i) =>
+        check(worker, env, '192.0.2.42', `site${i}.example.com`)
+      )
+      expect(responses.map(({ status }) => status)).toEqual([...times(firstRefused - 1, () => 200), 403])
+
+      const retried = await check(worker, env, '192.0.2.42', 'retried.example.com', 'query-token')
+      expect(retried.status).toBe(200)
+      expect(((await retried.json()) as ProtectedBody).protection).toMatchObject({
+        turnstileThreshold: firstRefused - 1,
+        turnstileVerified: true,
+      })
+      expect(verifications.map(({ fields }) => fields.response)).toEqual(['query-token'])
+    }
+  )
+
+  it.each(['CHECKER_TURNSTILE_SITE_KEY', 'CHECKER_TURNSTILE_SECRET_KEY'])(
+    'TEST-01: only one of the two Turnstile keys set leaves Turnstile off (%s)',
+    async (key) => {
+      const { verifications } = installTurnstile(() => Response.json({ success: false }))
+      const worker = await loadWorker()
+      const env = { CHECKS_DB: storingD1(), [key]: 'only-key' }
+      const responses = await sequentially(10, (i) => check(worker, env, '192.0.2.43', `site${i}.example.com`))
+
+      expect(tally(responses)).toEqual({ 200: 10 })
+      for (const response of responses) {
+        expect(((await response.json()) as ProtectedBody).protection.turnstileThreshold).toBeNull()
+      }
+      expect(verifications).toEqual([])
+    }
+  )
+})

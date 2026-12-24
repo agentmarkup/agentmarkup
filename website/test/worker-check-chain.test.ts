@@ -1338,3 +1338,209 @@ describe('WRK-ERRTEXT: a storage error stays on the server', () => {
     )
   })
 })
+
+describe('TEST-01: a successful check', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  type Body = CheckPayload & {
+    targetUrl: string
+    fetchedAt: string
+    protection: { remainingChecks: number }
+  }
+  type Db = ReturnType<typeof storingD1>
+
+  /** Status and outcome of every resource in a payload. */
+  const outcomes = (body: Body) => RESOURCE_KEYS.map((key) => [key, body[key]?.status, body[key]?.outcome])
+
+  const insertCacheRow = (db: Db, key: string, json: string, expiresInMs: number) =>
+    db.raw
+      .prepare('INSERT INTO checker_cache (normalized_url, response_json, cached_at, expires_at) VALUES (?, ?, ?, ?)')
+      .run(key, json, new Date(Date.now() - 600_000).toISOString(), new Date(Date.now() + expiresInMs).toISOString())
+
+  it('TEST-01: POST JSON, POST form and the /api/v1 alias run the same successful check', async () => {
+    const calls = installSite()
+    const freshWorker = await loadWorker()
+    const requests = [
+      apiRequest('/api/check?url=example.com', { ip: nextClientIp() }),
+      apiRequest('/api/check', { ip: nextClientIp(), body: { url: 'example.com' } }),
+      apiRequest('/api/check', { ip: nextClientIp(), body: new URLSearchParams({ url: 'example.com' }) }),
+      apiRequest('/api/v1/check', { ip: nextClientIp(), body: { url: 'example.com' } }),
+    ]
+    const runs: unknown[] = []
+    for (const request of requests) {
+      calls.length = 0
+      // A database per request, so every run is a live one.
+      const response = await freshWorker.fetch(request, { CHECKS_DB: storingD1() })
+      const body = (await response.json()) as Body
+      runs.push({
+        status: response.status,
+        hit: body.cache.hit,
+        targetUrl: body.targetUrl,
+        resources: outcomes(body),
+        calls: [...calls].sort(),
+      })
+    }
+
+    expect(runs[0]).toMatchObject({ status: 200, hit: false, targetUrl: 'https://example.com/' })
+    expect((runs[0] as { calls: string[] }).calls).toContain('https://example.com/robots.txt')
+    expect(runs.slice(1)).toEqual([runs[0], runs[0], runs[0]])
+  })
+
+  it("TEST-01: a successful check reports the caller's quota in the body and the headers", async () => {
+    installSite()
+    const freshWorker = await loadWorker()
+    const db = storingD1()
+    const ip = nextClientIp()
+    for (const [index, remaining] of [9, 8, 7].entries()) {
+      const response = await freshWorker.fetch(apiRequest(`/api/check?url=site${index}.example.com`, { ip }), {
+        CHECKS_DB: db,
+      })
+      const body = (await response.json()) as Body
+      expect(response.status).toBe(200)
+      expect(body.protection.remainingChecks).toBe(remaining)
+      expect(response.headers.get('ratelimit-remaining')).toBe(String(remaining))
+      expect(response.headers.get('ratelimit-limit')).toBe('10')
+      expect(response.headers.get('ratelimit-policy')).toContain('q=10;w=600')
+    }
+  })
+
+  it("TEST-01: a cache hit makes no outbound request, costs one slot and carries the second caller's protection data", async () => {
+    const calls = installSite()
+    const freshWorker = await loadWorker()
+    const db = storingD1()
+    const first = nextClientIp()
+    const run = async (ip: string, target: string) => {
+      const response = await freshWorker.fetch(apiRequest(`/api/check?url=${target}`, { ip }), { CHECKS_DB: db })
+      expect(response.status).toBe(200)
+      return { headers: response.headers, body: (await response.json()) as Body }
+    }
+    const live = await run(first, 'example.com')
+    expect(live.body.cache.hit).toBe(false)
+    // An answer is reused for three minutes, as the Privacy page says.
+    expect(Date.parse(live.body.cache.expiresAt ?? '') - Date.parse(live.body.fetchedAt)).toBe(180_000)
+    calls.length = 0
+
+    const other = await run(nextClientIp(), 'example.com')
+    const again = await run(first, 'example.com')
+
+    expect(calls).toEqual([])
+    const [row] = db.rows('checker_cache')
+    expect(other.body.cache).toEqual({ hit: true, cachedAt: row.cached_at, expiresAt: row.expires_at })
+    expect(outcomes(other.body)).toEqual(outcomes(live.body))
+    // Each caller sees their own quota, and the hit used one slot of it.
+    expect([other, again].map(({ body }) => body.protection.remainingChecks)).toEqual([9, 8])
+    expect([other, again].map(({ headers }) => headers.get('ratelimit-remaining'))).toEqual(['9', '8'])
+    expect(db.rows('checker_request_events')).toHaveLength(3)
+    expect(db.rows('checker_checks')).toHaveLength(1)
+    expect(row.cached_at).toBe(live.body.fetchedAt)
+    expect(row.expires_at).toBe(live.body.cache.expiresAt)
+  })
+
+  it('TEST-01: the cleanup deletes request events after 24 hours, history after 30 days and expired cache rows', async () => {
+    installSite()
+    const freshWorker = await loadWorker()
+    const db = storingD1()
+    const MINUTE = 60_000
+    const DAY = 24 * 60 * MINUTE
+    const ago = (ms: number) => new Date(Date.now() - ms).toISOString()
+    const addEvent = db.raw.prepare(
+      'INSERT INTO checker_request_events (ip_hash, normalized_url, requested_at) VALUES (?, ?, ?)'
+    )
+    const addCheck = db.raw.prepare(
+      'INSERT INTO checker_checks (requested_input, normalized_url, origin, checked_at, homepage_status, llms_status, robots_status) VALUES (?, ?, ?, ?, 200, 200, 200)'
+    )
+    for (const [name, offset] of [['kept', -MINUTE], ['aged', MINUTE]] as const) {
+      addEvent.run(name, 'https://old.example/', ago(DAY + offset))
+      addCheck.run(name, 'https://old.example/', 'https://old.example', ago(30 * DAY + offset))
+      insertCacheRow(db, name, '{}', -offset)
+    }
+
+    const response = await freshWorker.fetch(apiRequest('/api/check?url=example.com', { ip: nextClientIp() }), {
+      CHECKS_DB: db,
+    })
+
+    expect(response.status).toBe(200)
+    expect(db.rows('checker_request_events').map((row) => row.ip_hash)).toEqual(['kept', expect.stringMatching(/^[0-9a-f]{64}$/)])
+    expect(db.rows('checker_checks').map((row) => row.requested_input)).toEqual(['kept', 'https://example.com/'])
+    expect(db.rows('checker_cache').map((row) => row.normalized_url).sort()).toEqual(['https://example.com/', 'kept'])
+  })
+
+  it('TEST-01: the history row holds the roots and the four status codes', async () => {
+    // A different status per resource, so a swapped column shows.
+    installSite((url) => {
+      if (url.protocol === 'http:') {
+        return new Response(null, { status: 301, headers: { location: 'https://example.com/' } })
+      }
+      const status = { '/llms.txt': 404, '/robots.txt': 410, '/sitemap.xml': 500 }[url.pathname]
+      return status ? new Response('no', { status, headers: { 'content-type': 'text/plain' } }) : undefined
+    })
+    const freshWorker = await loadWorker()
+    const db = storingD1()
+    const response = await freshWorker.fetch(
+      apiRequest('/api/check', { ip: nextClientIp(), body: { url: 'http://example.com/a/b?c=d' } }),
+      { CHECKS_DB: db }
+    )
+    const body = (await response.json()) as Body
+
+    expect(response.status).toBe(200)
+    expect(body.storage).toEqual({ persisted: true, binding: 'CHECKS_DB' })
+    expect(db.rows('checker_checks')).toEqual([
+      {
+        id: 1,
+        requested_input: 'http://example.com/',
+        normalized_url: 'https://example.com/',
+        origin: 'https://example.com',
+        checked_at: body.fetchedAt,
+        homepage_status: 200,
+        llms_status: 404,
+        robots_status: 410,
+        sitemap_status: 500,
+        created_at: expect.any(String),
+      },
+    ])
+  })
+
+  it('TEST-01: an expired cache row is not served and a corrupt one is deleted', async () => {
+    const calls = installSite((url) =>
+      // An incomplete run writes no cache row, so only the delete can remove the corrupt one.
+      url.hostname === 'corrupt.example.com' && url.pathname === '/robots.txt'
+        ? new Response('no', { status: 500 })
+        : undefined
+    )
+    const freshWorker = await loadWorker()
+    const db = storingD1()
+    const run = async (target: string) => {
+      const response = await freshWorker.fetch(apiRequest(`/api/check?url=${target}`, { ip: nextClientIp() }), {
+        CHECKS_DB: db,
+      })
+      return { status: response.status, body: (await response.json()) as Body }
+    }
+    // The first request runs the storage cleanup, which would remove the expired row itself.
+    await run('warmup.example.com')
+    db.raw.exec('DELETE FROM checker_cache')
+    insertCacheRow(db, 'https://example.com/', JSON.stringify({ targetUrl: 'https://stale.example/' }), -1000)
+    insertCacheRow(db, 'https://corrupt.example.com/', '{"targetUrl":', 60_000)
+    calls.length = 0
+
+    const expired = await run('example.com')
+    expect(expired).toMatchObject({
+      status: 200,
+      body: { targetUrl: 'https://example.com/', cache: { hit: false }, homepage: { status: 200 } },
+    })
+    expect(calls[0]).toBe('https://example.com/')
+    const replaced = db.rows('checker_cache').find((row) => row.normalized_url === 'https://example.com/')
+    expect(replaced?.expires_at).toBe(expired.body.cache.expiresAt)
+    calls.length = 0
+
+    const corrupt = await run('corrupt.example.com')
+    expect(corrupt).toMatchObject({
+      status: 200,
+      body: { targetUrl: 'https://corrupt.example.com/', cache: { hit: false }, homepage: { status: 200 } },
+    })
+    expect(calls[0]).toBe('https://corrupt.example.com/')
+    expect(db.rows('checker_cache').map((row) => row.normalized_url)).toEqual(['https://example.com/'])
+  })
+})
