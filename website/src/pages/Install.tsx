@@ -1,6 +1,8 @@
 import CodeBlock from '../CodeBlock'
 import { ResponsiveTable } from '../ui/ResponsiveTable'
 import { PlainLanguageSummary } from '../ui/PlainLanguageSummary'
+import { ContextualFaq } from '../ui/ContextualFaq'
+import { installFaqs } from '../data/page-faqs'
 
 const sharedConfig = `{
   site: 'https://example.com',
@@ -333,21 +335,7 @@ function Install() {
           </p>
         </section>
 
-        <section className="faq">
-          <h2>Frequently asked questions</h2>
-          <details>
-            <summary>Which agentmarkup package should I install?</summary>
-            <p>Install the one that owns your final HTML: @agentmarkup/vite, @agentmarkup/astro, @agentmarkup/next or @agentmarkup/nuxt for those frameworks, @agentmarkup/cli for any other directory of built HTML, and @agentmarkup/core for a custom post-build script.</p>
-          </details>
-          <details>
-            <summary>Can I use agentmarkup without a package.json?</summary>
-            <p>Yes. From the parent of the folder you publish, run npx @agentmarkup/cli init ./site --site https://example.com, then npx @agentmarkup/cli generate, then npx @agentmarkup/cli check ./site.</p>
-          </details>
-          <details>
-            <summary>Will it overwrite my existing llms.txt or robots.txt?</summary>
-            <p>No, not by default. A curated llms.txt is kept, and in robots.txt agentmarkup manages its own marked block while leaving your matching crawler rules in place. Set llmsTxt.replaceExisting to regenerate llms.txt.</p>
-          </details>
-        </section>
+        <ContextualFaq items={installFaqs} />
       </article>
     </main>
   )
