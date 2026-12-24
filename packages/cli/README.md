@@ -42,17 +42,53 @@ export default {
 };
 ```
 
+## Static folder with no package.json
+
+Nothing has to be installed. From the parent of the folder you publish:
+
+```bash
+# Write agentmarkup.config.mjs from the HTML already in ./site
+npx @agentmarkup/cli init ./site --site https://example.com
+
+# Write llms.txt, Markdown mirrors and discovery links into ./site
+npx @agentmarkup/cli generate
+
+# Validate the result
+npx @agentmarkup/cli check ./site
+```
+
+`init` lists every HTML page in `llmsTxt`, homepage first, with titles and descriptions taken from the pages. It leaves out error pages such as `404.html`. The site name comes from `--name`, then the homepage `og:site_name`, its `<title>`, and finally the hostname. JSON-LD and AI crawler rules are not guessed: the file has comments showing where to add them. The config is a plain object with no imports. Run `init` from the parent folder so the config is not uploaded with the site; it prints a warning when the two are the same.
+
+### Check hand-written files
+
+To validate files you wrote yourself, run `check` where there is no config:
+
+```bash
+npx @agentmarkup/cli check ./site
+```
+
+The directory argument is required here. The command never writes, and it validates only what is present:
+
+- `llms.txt` structure, plus a warning for each relative link with no matching file. Links starting with `/` resolve from the checked directory. Absolute URLs are not checked, because the site address is unknown.
+- `robots.txt` syntax: rules before any `User-agent` line, empty `User-agent` values and lines that are not `field: value` records.
+- JSON-LD already in each page: invalid JSON and missing fields for the supported types.
+- Pages and Markdown mirrors with very little content.
+
+A missing file is not a finding. Add a config to have `check` compare the output against the setup you intended.
+
 ## Commands
 
 | Command | What it does | Exit code |
 |---|---|---|
 | `generate [outDir]` | Injects discovery links + JSON-LD into HTML and writes `llms.txt`, `llms-full.txt`, markdown mirrors, `robots.txt`, `_headers`. | `0` |
 | `generate [outDir] --dry-run` | Runs the full pass in memory and reports planned writes; mutates nothing. | `0` |
+| `init [dir] --site <url>` | Writes `agentmarkup.config.mjs` in the working directory from the HTML in `dir` (default `.`). | `0`, or `1` if a config exists and `--force` is not set. |
+| `init [dir] --site <url> --dry-run` | Prints that config to stdout and writes nothing. | `0` |
 | `check [outDir]` | Reads the built files and reports validation findings without writing. | `1` on errors, or on warnings with `--strict`. Otherwise `0`. |
 
-Run one command per output directory. Extra directories, `generate --strict` and `check --dry-run` exit with code `2` before the CLI loads your config or writes files.
+Run one command per output directory. Extra directories, unknown options and options that belong to another command (such as `generate --strict` or `check --dry-run`) exit with code `2` before the CLI loads your config or writes files. So do `init` without a valid `--site` and `check` with neither a config nor a directory.
 
-`check` warns about missing configured manifests, Agent Cards, JSON-LD types and Markdown mirrors, including pages outside the manifest. It also checks the configured crawler rules in `robots.txt` and the `Content-Signal` path and directives in `_headers`. An empty `llms.txt`, `llms-full.txt` or Agent Card fails validation even without `--strict`.
+With a config, `check` warns about missing configured manifests, Agent Cards, JSON-LD types and Markdown mirrors, including pages outside the manifest. It also checks the configured crawler rules in `robots.txt` and the `Content-Signal` path and directives in `_headers`. An empty `llms.txt`, `llms-full.txt` or Agent Card fails validation even without `--strict`.
 
 For a site mounted at `https://example.com/docs/`, set `site` to that URL and point the CLI at the directory containing the site's `index.html`. With mirrors enabled, `index.md` sits alongside it and the homepage advertises `/docs/index.md`. The check accepts the configured Content-Signal path or its mounted equivalent, such as `/docs/*` for a Next.js export.
 
@@ -61,8 +97,11 @@ For framework exports, run `agentmarkup check out --strict` (Next.js) or `agentm
 ### Options
 
 - `--config <path>` — path to an agentmarkup config (`.mjs` / `.js` / `.cjs`). Defaults to `agentmarkup.config.*` in the working directory.
-- `--dry-run` — (generate) report planned writes without mutating files.
+- `--dry-run` — (generate) report planned writes without mutating files; (init) print the config without writing it.
 - `--strict` — (check) treat warnings as failures.
+- `--site <url>` - (init, required) absolute `http(s)` URL the site is published at.
+- `--name <text>` - (init) site name.
+- `--force` - (init) overwrite an existing config.
 - `-h, --help`, `-v, --version`.
 
 ### Output directory resolution

@@ -1,6 +1,15 @@
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { printReport } from '@agentmarkup/core';
-import { loadConfig, resolveOutDir } from './config.js';
 import {
+  isAbsoluteHttpUrl,
+  loadConfig,
+  resolveConfigFile,
+  resolveOutDir,
+} from './config.js';
+import { createConfig, INIT_CONFIG_FILE } from './init.js';
+import {
+  checkStaticOutputWithoutConfig,
   processStaticOutput,
   type ProcessMode,
   type ProcessStaticOutputResult,
@@ -11,16 +20,23 @@ const HELP = `agentmarkup — make any built static site machine-readable for LL
 Usage:
   agentmarkup generate [outDir] [options]   Inject + write llms.txt, markdown mirrors, JSON-LD, robots.txt, _headers
   agentmarkup check    [outDir] [options]   Validate the files already on disk (CI gate); never writes
+  agentmarkup init     [dir] --site <url>   Write agentmarkup.config.mjs in the cwd from the HTML in dir (default ".")
 
 Options:
   --config <path>   Path to an agentmarkup config (.mjs/.js/.cjs). Defaults to agentmarkup.config.* in the cwd.
-  --dry-run         (generate only) Report planned writes without mutating any files.
+  --dry-run         (generate) Report planned writes without mutating any files.
+                    (init) Print the config to stdout without writing it.
   --strict          (check only) Treat warnings as failures (non-zero exit).
+  --site <url>      (init only, required) Absolute http(s) URL the site is published at.
+  --name <text>     (init only) Site name. Defaults to the homepage og:site_name, its <title>, then the hostname.
+  --force           (init only) Overwrite an existing config.
   -h, --help        Show this help.
   -v, --version     Show the CLI version.
 
 Output directory resolution: explicit arg -> config "outDir" -> dist/build/out/_site.
 "public/" is never auto-guessed (it is a source directory); pass it explicitly if intended.
+
+Without a config, "check <dir>" validates only the files present in that directory.
 `;
 
 interface ParsedArgs {
@@ -29,14 +45,27 @@ interface ParsedArgs {
   configPath?: string;
   dryRun: boolean;
   strict: boolean;
+  site?: string;
+  name?: string;
+  force: boolean;
   help: boolean;
   version: boolean;
 }
+
+const VALUE_OPTIONS: Record<
+  string,
+  { key: 'configPath' | 'site' | 'name'; label: string }
+> = {
+  '--config': { key: 'configPath', label: 'path' },
+  '--site': { key: 'site', label: 'URL' },
+  '--name': { key: 'name', label: 'text' },
+};
 
 export function parseArgs(argv: string[]): ParsedArgs {
   const parsed: ParsedArgs = {
     dryRun: false,
     strict: false,
+    force: false,
     help: false,
     version: false,
   };
@@ -59,26 +88,23 @@ export function parseArgs(argv: string[]): ParsedArgs {
       case '--strict':
         parsed.strict = true;
         break;
-      case '--config': {
-        const value = argv[++i];
-        if (value === undefined || value.startsWith('-')) {
-          throw new Error('--config requires a path argument');
-        }
-        parsed.configPath = value;
+      case '--force':
+        parsed.force = true;
         break;
-      }
-      default:
-        if (arg.startsWith('--config=')) {
-          const value = arg.slice('--config='.length);
-          if (value === '') {
-            throw new Error('--config requires a path argument');
+      default: {
+        const [, flag, inline] = arg.match(/^(--(?:config|site|name))(?:=([\s\S]*))?$/) ?? [];
+        if (flag) {
+          const value = (inline ?? argv[++i])?.trim();
+          if (!value || (inline === undefined && value.startsWith('-'))) {
+            throw new Error(`${flag} requires a ${VALUE_OPTIONS[flag].label} argument`);
           }
-          parsed.configPath = value;
+          parsed[VALUE_OPTIONS[flag].key] = value;
         } else if (arg.startsWith('-')) {
           throw new Error(`Unknown option: ${arg}`);
         } else {
           positionals.push(arg);
         }
+      }
     }
   }
 
@@ -87,11 +113,21 @@ export function parseArgs(argv: string[]): ParsedArgs {
   if (positionals.length > 2) {
     throw new Error('Expected at most one output directory');
   }
-  if (parsed.command === 'generate' && parsed.strict) {
+  if ((parsed.command === 'generate' || parsed.command === 'init') && parsed.strict) {
     throw new Error('--strict is only supported by check');
   }
   if (parsed.command === 'check' && parsed.dryRun) {
-    throw new Error('--dry-run is only supported by generate');
+    throw new Error('--dry-run is only supported by generate and init');
+  }
+  if (parsed.command === 'init' && parsed.configPath !== undefined) {
+    throw new Error('--config is only supported by generate and check');
+  }
+  if (parsed.command === 'generate' || parsed.command === 'check') {
+    for (const option of ['site', 'name', 'force'] as const) {
+      if (parsed[option]) {
+        throw new Error(`--${option} is only supported by init`);
+      }
+    }
   }
   return parsed;
 }
@@ -129,6 +165,10 @@ export async function run(
     return 2;
   }
 
+  if (args.command === 'init') {
+    return runInit(args, cwd);
+  }
+
   if (args.command !== 'generate' && args.command !== 'check') {
     process.stderr.write(`Unknown command: ${args.command}\n\n${HELP}`);
     return 2;
@@ -137,8 +177,29 @@ export async function run(
   const mode: ProcessMode =
     args.command === 'check' ? 'check' : args.dryRun ? 'dry-run' : 'generate';
 
+  const withoutConfig =
+    mode === 'check' && !args.configPath && !resolveConfigFile(undefined, cwd);
+  if (withoutConfig && !args.outDir) {
+    process.stderr.write(
+      'No agentmarkup config found, so check needs a directory: agentmarkup check <dir>\n'
+    );
+    return 2;
+  }
+
   let result: ProcessStaticOutputResult;
   try {
+    if (withoutConfig) {
+      const outDir = resolveOutDir({ argOutDir: args.outDir, cwd });
+      result = await checkStaticOutputWithoutConfig(outDir);
+      process.stdout.write(
+        'No agentmarkup config found: checked only the emitted files. Add a config with "agentmarkup init" to compare the output against the intended setup.\n'
+      );
+      if (result.llmsTxtStatus === 'none') {
+        process.stdout.write('  info: no llms.txt in this directory\n');
+      }
+      return finish(result, args.strict);
+    }
+
     const { config, outDir: configOutDir } = await loadConfig({
       configPath: args.configPath,
       cwd,
@@ -154,10 +215,61 @@ export async function run(
     return 1;
   }
 
-  const failed = mode === 'check' &&
-    (result.errorCount > 0 || (args.strict && result.warningCount > 0));
+  return finish(result, args.strict);
+}
+
+function finish(result: ProcessStaticOutputResult, strict: boolean): number {
+  const failed =
+    result.mode === 'check' &&
+    (result.errorCount > 0 || (strict && result.warningCount > 0));
   report(result, failed);
   return failed ? 1 : 0;
+}
+
+async function runInit(args: ParsedArgs, cwd: string): Promise<number> {
+  if (!args.site || !isAbsoluteHttpUrl(args.site)) {
+    process.stderr.write(
+      args.site
+        ? `--site must be an absolute http(s) URL (got ${JSON.stringify(args.site)})\n`
+        : 'init requires --site <url>, for example --site https://example.com\n'
+    );
+    return 2;
+  }
+
+  try {
+    const existing = resolveConfigFile(undefined, cwd);
+    if (existing && !args.force && !args.dryRun) {
+      throw new Error(`Config already exists: ${existing}. Pass --force to overwrite it.`);
+    }
+
+    const { source, pageCount, insideDir } = await createConfig({
+      dir: resolveOutDir({ argOutDir: args.outDir ?? '.', cwd }),
+      cwd,
+      site: args.site,
+      name: args.name,
+    });
+    if (insideDir) {
+      process.stderr.write(
+        `warning: ${INIT_CONFIG_FILE} sits in the folder that gets uploaded. Run init from the parent folder to avoid that.\n`
+      );
+    }
+    if (args.dryRun) {
+      process.stdout.write(source);
+      return 0;
+    }
+
+    await writeFile(join(cwd, INIT_CONFIG_FILE), source, {
+      encoding: 'utf8',
+      flag: args.force ? 'w' : 'wx',
+    });
+    process.stdout.write(
+      `Wrote ${INIT_CONFIG_FILE} (${pageCount} page(s)). Review it, then run "agentmarkup generate".\n`
+    );
+    return 0;
+  } catch (error) {
+    process.stderr.write(`agentmarkup: ${errorMessage(error)}\n`);
+    return 1;
+  }
 }
 
 function report(result: ProcessStaticOutputResult, failed: boolean): void {

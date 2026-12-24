@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { existsSync } from 'node:fs';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { loadConfig, run } from '../src/index.js';
 
@@ -51,6 +51,42 @@ async function createFixture(files: Record<string, string>): Promise<Fixture> {
 
 const page = (title: string): string =>
   `<html><head><title>${title}</title></head><body><h1>${title}</h1><p>${title} body content goes here so the mirror is substantial enough to be useful.</p></body></html>`;
+
+const written = (stream: 'stdout' | 'stderr'): string =>
+  vi.mocked(process[stream].write).mock.calls.map(([chunk]) => String(chunk)).join('');
+const stdout = (): string => written('stdout');
+const stderr = (): string => written('stderr');
+
+/** Every file with its content and mtime, to prove a command wrote nothing. */
+async function snapshot(root: string): Promise<Record<string, string>> {
+  const files: Record<string, string> = {};
+  for (const entry of await readdir(root, { recursive: true, withFileTypes: true })) {
+    if (!entry.isFile()) continue;
+    const file = join(entry.parentPath, entry.name);
+    files[file] = `${(await stat(file)).mtimeMs}:${await readFile(file, 'utf8')}`;
+  }
+  return files;
+}
+
+const jsonLdPage = (jsonLd: string): string =>
+  page('Home').replace('</head>', `<script type="application/ld+json">${jsonLd}</script></head>`);
+
+const HAND_WRITTEN = {
+  'site/index.html': jsonLdPage(
+    '{"@context":"https://schema.org","@type":"WebSite","name":"Bakery","url":"https://bakery.example"}'
+  ),
+  'site/about.html': page('About'),
+  'site/about.md': `# About\n\n${'Useful facts about the bakery. '.repeat(5)}`,
+  'site/menu/index.html': page('Menu'),
+  'site/robots.txt':
+    'User-agent: *\nAllow: /\nContent-Signal: search=yes\n\nSitemap: https://bakery.example/sitemap.xml\n',
+  'site/llms.txt': [
+    '# Bakery', '', '## Pages',
+    '- [Home](/)', '- [About](about.md)', '- [About page](./about.html#team "Team")',
+    '- [Menu](/menu/)', '- [Menu again](menu)', '- [Elsewhere](https://bakery.example/not-checked)',
+    '- [Mail](mailto:hi@bakery.example)', '',
+  ].join('\n'),
+};
 
 beforeEach(() => {
   vi.spyOn(console, 'log').mockImplementation(() => undefined);
@@ -468,6 +504,7 @@ describe('@agentmarkup/cli resolution and errors', () => {
   it('exits 1 when no config is found', async () => {
     const fixture = await createFixture({ 'dist/index.html': page('Home') });
     expect(await run(['generate'], { cwd: fixture.root })).toBe(1);
+    expect(stderr()).toContain('agentmarkup init');
   });
 
   it('exits 1 when site is not an absolute http(s) URL', async () => {
@@ -540,5 +577,203 @@ describe('@agentmarkup/cli meta', () => {
 
   it('errors (exit 2) for the equals-empty --config= form', async () => {
     expect(await run(['generate', '--config='])).toBe(2);
+  });
+});
+
+describe('@agentmarkup/cli check without a config', () => {
+  it('passes a clean hand-written site, says what it checked and changes nothing', async () => {
+    const { root } = await createFixture(HAND_WRITTEN);
+    const before = await snapshot(root);
+    expect(await run(['check', 'site', '--strict'], { cwd: root })).toBe(0);
+    expect(stdout()).toMatch(/^No agentmarkup config found: checked only the emitted files.*agentmarkup init/);
+    expect(stdout()).toContain('check PASSED — 3 page(s), 0 error(s), 0 warning(s)');
+    expect(await snapshot(root)).toEqual(before);
+  });
+
+  it('treats absent files as information, not findings', async () => {
+    const { root } = await createFixture({ 'site/index.html': page('Home') });
+    expect(await run(['check', 'site', '--strict'], { cwd: root })).toBe(0);
+    expect(stdout()).toContain('info: no llms.txt');
+    expect(stdout()).toContain('0 error(s), 0 warning(s)');
+  });
+
+  it.each([
+    ['a broken llms.txt', { 'site/llms.txt': 'no heading\n' }, 'must start with an H1'],
+    ['an empty llms.txt', { 'site/llms.txt': '' }, 'must start with an H1'],
+    ['invalid JSON-LD', { 'site/index.html': jsonLdPage('{') }, 'not valid JSON (/)'],
+    ['missing required fields', { 'site/index.html': jsonLdPage('{"@type":"WebSite","name":"X"}') }, "missing required field 'url'"],
+    ['a robots.txt rule without a user agent', { 'site/robots.txt': 'Disallow: /\n' }, 'robots.txt line 1'],
+  ])('fails on %s and stays read-only', async (_label, files, message) => {
+    const { root } = await createFixture({ ...HAND_WRITTEN, ...files });
+    const before = await snapshot(root);
+    expect(await run(['check', 'site'], { cwd: root })).toBe(1);
+    expect(stdout()).toContain(message);
+    expect(await snapshot(root)).toEqual(before);
+  });
+
+  it.each([
+    ['a dead llms.txt link', { 'site/llms.txt': '# X\n\n## Pages\n- [Gone](gone.md)\n' }, 'links to gone.md'],
+    ['a thin page', { 'site/about.html': '<html><body><div id="root"></div></body></html>' }, 'little indexable HTML'],
+    ['a thin mirror', { 'site/about.md': '# About\n' }, 'Markdown mirror has very little'],
+    ['a thin mirror in the page folder', { 'site/menu/index.md': '# Menu\n' }, 'Markdown mirror has very little'],
+    ['a malformed robots.txt line', { 'site/robots.txt': 'User-agent: *\nAllow /\n' }, 'robots.txt line 2'],
+  ])('warns on %s and fails only under --strict', async (_label, files, message) => {
+    const { root } = await createFixture({ ...HAND_WRITTEN, ...files });
+    expect(await run(['check', 'site'], { cwd: root })).toBe(0);
+    expect(stdout()).toContain(message);
+    expect(stdout()).toContain('PASSED (warnings)');
+    expect(await run(['check', 'site', '--strict'], { cwd: root })).toBe(1);
+  });
+
+  it('requires a directory, and a directory that exists', async () => {
+    const { root } = await createFixture({ 'dist/index.html': page('Home') });
+    expect(await run(['check'], { cwd: root })).toBe(2);
+    expect(stderr()).toContain('agentmarkup check <dir>');
+    expect(await run(['check', 'nope'], { cwd: root })).toBe(1);
+  });
+
+  it('still fails when an explicit --config does not exist', async () => {
+    const { root } = await createFixture(HAND_WRITTEN);
+    expect(await run(['check', 'site', '--config', 'nope.mjs'], { cwd: root })).toBe(1);
+    expect(stderr()).toContain('Config file not found: nope.mjs');
+  });
+});
+
+describe('@agentmarkup/cli init', () => {
+  const SITE = ['--site', 'https://bakery.example'];
+  const CONFIG = 'agentmarkup.config.mjs';
+  const head = (title: string, extra: string): string =>
+    page(title).replace('</head>', `${extra}</head>`);
+  const FILES = {
+    'site/index.html': head(
+      'Bakery &amp; Cafe',
+      '<meta name="description" content="Bread, \'cakes\' and `coffee` ${daily}"><meta property="og:site_name" content="The Bakery">'
+    ),
+    'site/about.html': head('About us', '<meta content="Who we are" name="description">'),
+    'site/menu/index.html': '<html><body><h1>Our <em>menu</em></h1><p>Sourdough, rye and seeded loaves baked fresh every morning.</p></body></html>',
+    'site/a b, 100%.html': page('Odd name'),
+    'site/404.html': page('Not found'),
+    'site/500.html': '<html><body><script src="/_next/static/x.js"></script></body></html>',
+  };
+
+  it('writes a loadable config that round-trips through generate and check', async () => {
+    const { root } = await createFixture(FILES);
+    expect(await run(['init', 'site', ...SITE], { cwd: root })).toBe(0);
+    expect(stderr()).toBe('');
+    const source = await readFile(join(root, CONFIG), 'utf8');
+    expect(source).not.toMatch(/\b(?:import|require)\b/);
+
+    const { config, outDir } = await loadConfig({ cwd: root });
+    expect(outDir).toBe('site');
+    expect(config).toEqual({
+      site: 'https://bakery.example',
+      name: 'The Bakery',
+      description: "Bread, 'cakes' and `coffee` ${daily}",
+      llmsTxt: {
+        sections: [{
+          title: 'Pages',
+          entries: [
+            { title: 'Bakery & Cafe', url: '/', description: "Bread, 'cakes' and `coffee` ${daily}" },
+            { title: 'Odd name', url: '/a%20b,%20100%25.html' },
+            { title: 'About us', url: '/about.html', description: 'Who we are' },
+            { title: 'Our menu', url: '/menu/' },
+          ],
+        }],
+      },
+      markdownPages: { enabled: true, exclude: ['/404'] },
+    });
+
+    const before = await snapshot(root);
+    expect(await run(['generate', '--dry-run'], { cwd: root })).toBe(0);
+    expect(await run(['check', 'site'], { cwd: root })).toBe(0);
+    expect(await snapshot(root)).toEqual(before);
+  });
+
+  it('leads to output that passes check --strict', async () => {
+    const body = `<p>${'Plenty of useful text about this page. '.repeat(4)}</p></body>`;
+    // Core does not encode a literal % in mirror URLs, so its coverage check warns on one.
+    const { root } = await createFixture(
+      Object.fromEntries(Object.entries(FILES).map(([file, html]) => [file.replace('%', ''), html.replace('</body>', body)]))
+    );
+    expect(await run(['init', 'site', ...SITE], { cwd: root })).toBe(0);
+    expect(await run(['generate'], { cwd: root })).toBe(0);
+    expect(existsSync(join(root, 'site/robots.txt'))).toBe(false);
+    expect(await run(['check', '--strict'], { cwd: root })).toBe(0);
+  });
+
+  it('refuses to overwrite any default config unless forced', async () => {
+    const { root } = await createFixture({ ...FILES, [CONFIG]: '// mine\n' });
+    expect(await run(['init', 'site', ...SITE], { cwd: root })).toBe(1);
+    expect(stderr()).toContain('--force');
+    expect(await readFile(join(root, CONFIG), 'utf8')).toBe('// mine\n');
+    expect(await run(['init', 'site', ...SITE, '--force'], { cwd: root })).toBe(0);
+    expect(await readFile(join(root, CONFIG), 'utf8')).toContain('The Bakery');
+
+    const other = await createFixture({ ...FILES, 'agentmarkup.config.js': '// mine\n' });
+    expect(await run(['init', 'site', ...SITE], { cwd: other.root })).toBe(1);
+    expect(existsSync(join(other.root, CONFIG))).toBe(false);
+  });
+
+  it('prints the same bytes with --dry-run that it writes', async () => {
+    const { root } = await createFixture(FILES);
+    const before = await snapshot(root);
+    expect(await run(['init', 'site', ...SITE, '--dry-run'], { cwd: root })).toBe(0);
+    expect(await snapshot(root)).toEqual(before);
+    const printed = stdout();
+    expect(await run(['init', './site/', ...SITE], { cwd: root })).toBe(0);
+    expect(await readFile(join(root, CONFIG), 'utf8')).toBe(printed);
+  });
+
+  it('takes the name from --name, then og:site_name, the title and the hostname', async () => {
+    const { root } = await createFixture({
+      'titled/index.html': page('Just a title'),
+      'untitled/about.html': page('About'),
+    });
+    for (const [args, name] of [
+      [['titled', '--name', 'Given'], 'Given'],
+      [['titled'], 'Just a title'],
+      [['untitled'], 'bakery.example'],
+    ] as const) {
+      vi.mocked(process.stdout.write).mockClear();
+      expect(await run(['init', ...args, ...SITE, '--dry-run'], { cwd: root })).toBe(0);
+      expect(stdout()).toContain(`  name: "${name}",\n`);
+    }
+  });
+
+  it('warns when the config lands in the published folder', async () => {
+    const { root } = await createFixture(FILES);
+    const cwd = join(root, 'site');
+    expect(await run(['init', ...SITE], { cwd })).toBe(0);
+    expect(stderr()).toContain('folder that gets uploaded');
+    expect((await loadConfig({ cwd })).outDir).toBe('.');
+    expect(await run(['generate', '--dry-run'], { cwd })).toBe(0);
+  });
+
+  it('exits 1 when the directory has no pages or does not exist', async () => {
+    const { root } = await createFixture({ 'site/readme.txt': 'x' });
+    expect(await run(['init', 'site', ...SITE], { cwd: root })).toBe(1);
+    expect(await run(['init', 'nope', ...SITE], { cwd: root })).toBe(1);
+    expect(existsSync(join(root, CONFIG))).toBe(false);
+  });
+
+  it.each([
+    [['init', 'site'], 'init requires --site'],
+    [['init', 'site', '--site'], '--site requires'],
+    [['init', 'site', '--site='], '--site requires'],
+    [['init', 'site', '--site', 'bakery.example'], 'absolute http(s) URL'],
+    [['init', 'site', '--site', 'ftp://bakery.example'], 'absolute http(s) URL'],
+    [['init', 'site', 'second', ...SITE], 'at most one'],
+    [['init', 'site', ...SITE, '--strict'], '--strict is only'],
+    [['init', 'site', ...SITE, '--config', 'x.mjs'], '--config is only'],
+    [['init', 'site', ...SITE, '--wat'], 'Unknown option'],
+    [['generate', 'site', ...SITE], '--site is only'],
+    [['check', 'site', '--force'], '--force is only'],
+    [['check', 'site', '--name', 'X'], '--name is only'],
+  ])('rejects %j with exit 2', async (args, message) => {
+    const { root } = await createFixture(FILES);
+    const before = await snapshot(root);
+    expect(await run(args, { cwd: root })).toBe(2);
+    expect(stderr()).toContain(message);
+    expect(await snapshot(root)).toEqual(before);
   });
 });

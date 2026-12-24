@@ -121,6 +121,16 @@ pnpm exec agentmarkup check ./dist --strict
 
 `check` reads one output directory without changing it. Use `out` for a Next.js static export or `.output/public` for Nuxt. The `--strict` flag makes warnings fail CI, including a missing configured mirror, a missing JSON-LD type or a mismatched crawler rule.
 
+A plain folder of HTML with no `package.json` needs no install. `init` writes `agentmarkup.config.mjs` from the pages it finds, `generate` writes the files and `check` validates them. Run it from the parent of the folder you publish.
+
+```bash
+npx @agentmarkup/cli init ./site --site https://example.com
+npx @agentmarkup/cli generate
+npx @agentmarkup/cli check ./site
+```
+
+Where there is no config, `check <dir>` validates only the files already in that directory and reports nothing for a file that is absent. See the [CLI guide](./packages/cli/README.md#static-folder-with-no-packagejson) for both.
+
 After deployment, replace the example URL with a page you operate.
 
 ```bash

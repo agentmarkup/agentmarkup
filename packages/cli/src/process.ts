@@ -4,7 +4,10 @@
 // package's public API surface and internal imports.
 export {
   processStaticOutput,
+  checkStaticOutputWithoutConfig,
+  listStaticPages,
   type ProcessMode,
   type ProcessStaticOutputOptions,
   type ProcessStaticOutputResult,
+  type StaticPage,
 } from '@agentmarkup/core/node';

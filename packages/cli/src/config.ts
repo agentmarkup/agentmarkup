@@ -41,7 +41,7 @@ export async function loadConfig(options: {
     throw new Error(
       options.configPath
         ? `Config file not found: ${options.configPath}`
-        : `No agentmarkup config found in ${options.cwd}. Expected one of: ${DEFAULT_CONFIG_FILES.join(', ')}, or pass --config <path>.`
+        : `No agentmarkup config found in ${options.cwd}. Expected one of: ${DEFAULT_CONFIG_FILES.join(', ')}, or pass --config <path>. Run "agentmarkup init <dir> --site <url>" to create one.`
     );
   }
 
@@ -67,7 +67,8 @@ export async function loadConfig(options: {
   return { config, outDir, configFile };
 }
 
-function resolveConfigFile(
+/** The config path to load, or null when it does not exist. */
+export function resolveConfigFile(
   configPath: string | undefined,
   cwd: string
 ): string | null {
@@ -105,7 +106,7 @@ function assertValidConfig(
   }
 }
 
-function isAbsoluteHttpUrl(value: string): boolean {
+export function isAbsoluteHttpUrl(value: string): boolean {
   try {
     const url = new URL(value);
     return url.protocol === 'http:' || url.protocol === 'https:';
