@@ -27,7 +27,7 @@ import {
   type RemoteResource,
   type SiteEvidence,
 } from '@agentmarkup/core/score';
-import { isFetchableUrl } from './net.js';
+import { checkHopTarget, isFetchableUrl, systemResolver, type HostResolver } from './net.js';
 
 export type FetchLike = (url: string, init: RequestInit) => Promise<Response>;
 
@@ -161,6 +161,11 @@ export interface FetchBudget {
 export interface CollectOptions {
   /** Raw fetch, injected for tests; defaults to `globalThis.fetch`. */
   fetchImpl?: FetchLike;
+  /**
+   * Resolves each hop's host name for the address check (see `net.ts`);
+   * defaults to the system resolver, also when `fetchImpl` is given.
+   */
+  resolveHost?: HostResolver;
   deadlineMs?: number;
   perFetchMs?: number;
   maxConcurrent?: number;
@@ -182,6 +187,7 @@ export type CollectedEvidence = SiteEvidence & { fetchSummary: FetchSummary };
 
 interface ResolvedOptions {
   fetchImpl: FetchLike;
+  resolveHost: HostResolver;
   deadlineMs: number;
   perFetchMs: number;
   maxConcurrent: number;
@@ -203,6 +209,7 @@ function resolveOptions(options: CollectOptions): ResolvedOptions {
     ((url: string, init: RequestInit) => globalThis.fetch(url, init));
   return {
     fetchImpl,
+    resolveHost: options.resolveHost ?? systemResolver,
     deadlineMs: options.deadlineMs ?? COLLECT_DEFAULTS.deadlineMs,
     perFetchMs: options.perFetchMs ?? COLLECT_DEFAULTS.perFetchMs,
     maxConcurrent: options.maxConcurrent ?? COLLECT_DEFAULTS.maxConcurrent,
@@ -272,23 +279,59 @@ export function createLimiter(maxConcurrent: number): <T>(task: () => Promise<T>
     });
 }
 
+const NON_PUBLIC_HOST = 'Host name resolves to a non-public address.';
+const UNRESOLVED_HOST = 'Host name could not be resolved.';
+const TIME_BUDGET_ERROR = 'Checker time budget exhausted.';
+
+/**
+ * Collector errors for a host the address check refused, with the reason to
+ * show instead of the score engine's, which would blame the time or the budget.
+ */
+export const HOST_REFUSAL_REASONS: ReadonlyMap<string | undefined, string> = new Map([
+  [NON_PUBLIC_HOST, 'homepage not fetched: the host name resolves to a non-public address'],
+  [UNRESOLVED_HOST, 'homepage not fetched: the host name could not be resolved'],
+]);
+
 function mapFetchError(error: unknown): string {
   if (error instanceof Error) {
     if (error.name === 'AbortError' || error.message === 'timeout') {
       return 'Request timed out.';
     }
     if (
+      HOST_REFUSAL_REASONS.has(error.message) ||
       error.message === 'Response exceeded the checker size limit.' ||
       error.message === 'Request was blocked by checker safety rules.' ||
       error.message === 'Too many redirects.' ||
       error.message === 'Request timed out.' ||
-      error.message === 'Checker time budget exhausted.' ||
+      error.message === TIME_BUDGET_ERROR ||
       error.message === 'Checker request budget exhausted.'
     ) {
       return error.message;
     }
   }
   return 'Request failed.';
+}
+
+/**
+ * Refuses a hop whose host name resolves to an address that is not public. A
+ * system lookup has no timeout of its own, so it gets what is left of the
+ * resource's.
+ */
+async function assertPublicTarget(
+  url: URL,
+  resolveHost: HostResolver,
+  timeoutMs: number
+): Promise<void> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const verdict = await checkHopTarget(url, resolveHost, controller.signal);
+    if (verdict === 'blocked') throw new Error('Request was blocked by checker safety rules.');
+    if (verdict === 'blocked-address') throw new Error(NON_PUBLIC_HOST);
+    if (verdict === 'dns-error') throw new Error(UNRESOLVED_HOST);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 async function cancelResponseBody(response: Response): Promise<void> {
@@ -374,6 +417,8 @@ interface Trace {
   startedAt: number;
   hops: number;
   started: boolean;
+  /** The host check is running; an error now is its answer, not a spent budget. */
+  checkingHost: boolean;
 }
 
 function finalize(
@@ -387,7 +432,9 @@ function finalize(
     durationMs: now() - trace.startedAt,
     hops: trace.hops,
   };
-  if (!trace.started) {
+  // Core reports `skipped` as an exhausted budget, so a host refusal must not set it.
+  const hostCheckFailed = trace.checkingHost && result.error !== TIME_BUDGET_ERROR;
+  if (!trace.started && !hostCheckFailed) {
     result.skipped = true;
   }
   result.headers = response ? captureDiscoveryHeaders(response.headers) : {};
@@ -401,11 +448,12 @@ function finalize(
 
 /**
  * Fetches one resource the way the worker's `fetchText` does: manual redirects
- * re-validated per hop (http(s), no blocked host, default port only), a
+ * re-validated per hop (http(s), no blocked host, default port only, and, on
+ * this side only, no host name that resolves to a non-public address), a
  * per-resource timeout capped by the run deadline, a shared request budget, the
  * allowlisted headers, the 404/410 body drop and the outcome classification.
  * Never rejects: every failure is a `status 0` resource with the worker's error
- * string, so `Promise.all` over resources is safe.
+ * string or one of `HOST_REFUSAL_REASONS`, so `Promise.all` over resources is safe.
  */
 export async function fetchResource(
   targetUrl: string,
@@ -423,14 +471,14 @@ export async function fetchResource(
   // never eats the transport time a slow page needs. The run deadline still
   // counts wall-clock from the run start, gate waits included.
   let invocationDeadline = startedAt + resolved.perFetchMs;
-  const trace: Trace = { startedAt, hops: 0, started: false };
+  const trace: Trace = { startedAt, hops: 0, started: false, checkingHost: false };
   const remaining = () => ({
     global: resolved.deadlineMs - (now() - runStartedAt),
     invocation: invocationDeadline - now(),
   });
   const assertTime = () => {
     const left = remaining();
-    if (left.global <= 0) throw new Error('Checker time budget exhausted.');
+    if (left.global <= 0) throw new Error(TIME_BUDGET_ERROR);
     if (left.invocation <= 0) throw new Error('Request timed out.');
     return left;
   };
@@ -454,14 +502,22 @@ export async function fetchResource(
       // its first request, `skipped`).
       const admitted = await hostGate.wait(parsed.hostname, runStartedAt + resolved.deadlineMs);
       if (admitted === false) {
-        throw new Error('Checker time budget exhausted.');
+        throw new Error(TIME_BUDGET_ERROR);
       }
       if (redirectCount === 0) {
         trace.startedAt = now();
         invocationDeadline = trace.startedAt + resolved.perFetchMs;
       }
+      const beforeLookup = assertTime();
+      trace.checkingHost = true;
+      await assertPublicTarget(
+        parsed,
+        resolved.resolveHost,
+        Math.min(beforeLookup.invocation, beforeLookup.global)
+      );
+      trace.checkingHost = false;
       const left = assertTime();
-      // Re-checked after the await: concurrent resources must not all pass one
+      // Re-checked after the awaits: concurrent resources must not all pass one
       // check and then all count. Counted only when a request is actually
       // sent, so fetchSummary.fetches equals the number of fetch() calls.
       if (budget.fetches >= budget.maxFetches) {
@@ -602,7 +658,7 @@ export async function fetchResource(
         contentType: null,
         body: null,
         xRobotsTag: null,
-        error: starved ? 'Checker time budget exhausted.' : mapped,
+        error: starved ? TIME_BUDGET_ERROR : mapped,
       },
       null,
       trace,

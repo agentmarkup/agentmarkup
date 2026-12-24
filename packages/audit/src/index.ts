@@ -81,12 +81,15 @@ export {
 } from './findings.js';
 export {
   safeFetch,
+  systemResolver,
+  isBlockedAddress,
   isBlockedHostname,
   isFetchableUrl,
   parseIpv4,
   parseIpv6,
   type FetchOptions,
   type FetchResult,
+  type HostResolver,
 } from './net.js';
 export {
   ALL_AGENTS,

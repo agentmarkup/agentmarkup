@@ -14,15 +14,17 @@ import {
   isXmlSitemap,
 } from './analyzers/site-checks.js';
 import { evaluateSiteChecks, scoreChecks, type ScoreReport } from '@agentmarkup/core/score';
-import { collectSiteEvidence, type CollectOptions } from './collect.js';
+import { collectSiteEvidence, HOST_REFUSAL_REASONS, type CollectOptions } from './collect.js';
 import { countByLevel, worstLevel, type AuditFinding } from './findings.js';
 import { declaresSitemap } from './linear-scan.js';
-import { safeFetch, type FetchResult } from './net.js';
+import { safeFetch, type FetchResult, type HostResolver } from './net.js';
 
 export interface AuditOptions {
   timeoutMs?: number;
-  /** Injected for tests; defaults to the real SSRF-safe fetch. */
+  /** Injected for tests; defaults to the guarded `safeFetch`. */
   fetchImpl?: typeof safeFetch;
+  /** Resolves host names for the address check of `safeFetch` and of the score collector. */
+  resolveHost?: HostResolver;
   /**
    * Also run the checker-shaped collector and attach `score`, the
    * deterministic 0-100 agent-readiness report computed by
@@ -116,12 +118,13 @@ export async function audit(
   options: AuditOptions & { fetchedAt: string }
 ): Promise<AuditReport> {
   const doFetch = options.fetchImpl ?? safeFetch;
-  const timeoutMs = options.timeoutMs;
+  const { timeoutMs, resolveHost } = options;
   const origin = originOf(targetUrl);
 
   const control: FetchResult = await doFetch(targetUrl, {
     userAgent: BROWSER_CONTROL.ua,
     timeoutMs,
+    resolveHost,
     readBody: true,
   });
 
@@ -132,6 +135,7 @@ export async function audit(
     const result = await doFetch(targetUrl, {
       userAgent: agent.ua,
       timeoutMs,
+      resolveHost,
       readBody: true,
     });
     probes.push({ agent, result });
@@ -140,12 +144,14 @@ export async function audit(
   const robots = await doFetch(`${origin}/robots.txt`, {
     userAgent: BROWSER_CONTROL.ua,
     timeoutMs,
+    resolveHost,
     readBody: true,
     maxBytes: 256 * 1024,
   });
   const llms = await doFetch(`${origin}/llms.txt`, {
     userAgent: BROWSER_CONTROL.ua,
     timeoutMs,
+    resolveHost,
     readBody: true,
     maxBytes: 1024 * 1024,
   });
@@ -154,6 +160,7 @@ export async function audit(
     doFetch(`${origin}${path}`, {
       userAgent: BROWSER_CONTROL.ua,
       timeoutMs,
+      resolveHost,
       readBody: true,
       maxBytes: 1024 * 1024,
     });
@@ -177,6 +184,7 @@ export async function audit(
   const notFoundProbe = await doFetch(`${origin}${SOFT_404_PROBE_PATH}`, {
     userAgent: BROWSER_CONTROL.ua,
     timeoutMs,
+    resolveHost,
     readBody: true,
     maxBytes: 1024 * 1024,
   });
@@ -186,6 +194,7 @@ export async function audit(
     ? await doFetch(mirrorUrl, {
         userAgent: BROWSER_CONTROL.ua,
         timeoutMs,
+        resolveHost,
         readBody: true,
         maxBytes: 1024 * 1024,
       })
@@ -223,9 +232,16 @@ export async function audit(
     const evidence = await collectSiteEvidence(targetUrl, {
       perFetchMs: timeoutMs,
       fetchedAt: options.fetchedAt,
+      resolveHost,
       ...options.collect,
     });
-    report.score = scoreChecks(evaluateSiteChecks(evidence));
+    const evaluation = evaluateSiteChecks(evidence);
+    const refusal = HOST_REFUSAL_REASONS.get(evidence.homepage.error);
+    if (refusal) {
+      evaluation.blockedReason = refusal;
+      evaluation.checks = evaluation.checks.map((check) => ({ ...check, evidence: refusal }));
+    }
+    report.score = scoreChecks(evaluation);
   }
 
   return report;

@@ -1,6 +1,6 @@
 import type { CrawlerAgent } from '../agents.js';
 import type { AuditFinding } from '../findings.js';
-import type { FetchResult } from '../net.js';
+import { NON_PUBLIC_HOST_ERROR, type FetchResult } from '../net.js';
 import { visibleText } from './site-checks.js';
 
 export interface AgentProbe {
@@ -58,6 +58,19 @@ export function analyzeCrawlerAccess(
   const findings: AuditFinding[] = [];
   const controlClass = statusClass(control.status);
   const controlTextLength = visibleText(control.body ?? '').length;
+
+  if (control.error === NON_PUBLIC_HOST_ERROR) {
+    const host = new URL(control.finalUrl).hostname;
+    findings.push({
+      code: 'crawler.control-failed',
+      level: 'error',
+      title: 'Host resolves to a non-public address',
+      detail: `The host name ${host} resolves to an address that is not on the public internet, so the page was not requested and nothing about it was checked.`,
+      evidence: `browser control: status=${control.status ?? 'none'} error=${control.error}`,
+      fix: 'Audit a public host name. If the site is public, the DNS resolver on this machine is answering with a private or reserved address, as some VPN and proxy clients do (198.18.0.0/15): turn that off or run the audit elsewhere.',
+    });
+    return findings;
+  }
 
   if (control.error || controlClass !== 2) {
     // This is the requested page. The separate not-found probe expects a 404.

@@ -33,7 +33,7 @@ npx @agentmarkup/audit https://example.com --score
 
 Pass one public HTTP or HTTPS URL. Bare domains default to `https://`. The page audit checks the path you supply. The optional score starts at the site root.
 
-The command exits with `0` for passes and warnings, `1` for any error-level finding, and `2` for usage errors. Invalid targets, extra URLs, unknown flags and invalid timeouts stop the command before any requests.
+The command exits with `0` for passes and warnings, `1` for any error-level finding, and `2` for usage errors. A page that could not be fetched is a warning, with two exceptions that are errors: a 404 or 410, and a host name that resolves to a non-public address. Invalid targets, extra URLs, unknown flags and invalid timeouts stop the command before any requests.
 
 An HTTP 404 or 410 on the **requested page** is an error. The separate probe of a deliberately missing path expects a 404 or 410.
 
@@ -91,7 +91,7 @@ console.log(report.summary); // { pass, warn, error, checks, passed, worst }
 process.stdout.write(renderText(report));
 ```
 
-The exported analyzers (`analyzeCrawlerAccess`, `analyzeRobots`, `analyzeJsDependence`, `analyzeMachineReadable`) and the SSRF-safe `safeFetch` are available for building custom pipelines.
+The exported analyzers (`analyzeCrawlerAccess`, `analyzeRobots`, `analyzeJsDependence`, `analyzeMachineReadable`) and `safeFetch`, the guarded fetch described under [Safety](#safety), are available for building custom pipelines.
 
 For the score, `collectSiteEvidence(url, options)` records the checker-shaped `SiteEvidence` (bodies included) that `evaluateSiteChecks` and `scoreChecks` from `@agentmarkup/core/score` consume; `refetchUnverified` retries the resources that did not complete, and `stripEvidenceBodies` removes bodies before the evidence is written to disk:
 
@@ -107,9 +107,33 @@ const report = scoreChecks(evaluateSiteChecks(evidence));
 console.log(report.score, report.grade, report.analysisStatus);
 ```
 
+### Host names are always resolved
+
+`audit`, `safeFetch`, `collectSiteEvidence`, `fetchResource`, `refetchUnverified` and `discoverAgencyClients` look up every host name before each request and refuse it when it does not resolve or resolves to a non-public address (see [Safety](#safety)). In `collectSiteEvidence`, `fetchResource`, `refetchUnverified` and `discoverAgencyClients` this also applies when you inject your own `fetchImpl`. To replay recorded pages or run offline, inject `resolveHost` as well:
+
+```ts
+const evidence = await collectSiteEvidence('https://example.com', {
+  fetchImpl: replayFetch,
+  resolveHost: async () => [{ address: '93.184.216.34', family: 4 }],
+});
+```
+
+`resolveHost` receives the host name and returns every address it resolves to. Return real addresses when `fetchImpl` reaches the network: the check trusts what it is given.
+
+### Behaviour changes
+
+After 0.3.2:
+
+- `collectSiteEvidence`, `fetchResource`, `refetchUnverified` and `discoverAgencyClients` resolve host names even when you inject `fetchImpl`, and so does the `score` pass of `audit` with `collect.fetchImpl`. Code that replays recorded pages or runs offline must now inject `resolveHost` too, as shown above. Without it, no request is made and the resource has `status: 0` and the error `Host name could not be resolved.`
+- A host name that resolves to a non-public address is refused. `audit` reports it as an error, so the command exits with `1`.
+
 ## Safety
 
-Requests are made with an SSRF-safe fetch: `localhost`, private, loopback, link-local, CGNAT, and IPv6-bypass address forms are refused, ports other than 80 and 443 are refused, redirects are followed manually and re-validated per hop, and responses are size- and time-bounded. The blocklist mirrors the hosted checker at [agentmarkup.dev](https://agentmarkup.dev).
+Requests go through a guarded fetch. Before every request, including each redirect hop, it refuses anything that is not http(s) on port 80 or 443, the names `localhost`, `.localhost`, `.local`, `.internal` and `home.arpa`, literal loopback, private, link-local, CGNAT, multicast, reserved (including `192.0.0.0/24` and `198.18.0.0/15`) and documentation addresses in IPv4 and in their IPv6 forms, and any hostname that the system resolver maps to one of those addresses or cannot resolve. Responses are size- and time-bounded.
+
+A staging host on a private address therefore cannot be audited from the command line. The same happens to every site when the local DNS resolver answers with reserved addresses, as VPN and proxy clients with "fake IP" DNS do (`198.18.0.0/15`). The report then says that the host resolves to a non-public address, and the exit code is `1`.
+
+This is a check before the connection, not a pinned connection. The name is resolved again when the request is sent, so a DNS server that changes its answer between the two lookups (DNS rebinding) can still steer a request to a private address, and behind an HTTP proxy the proxy resolves the name. If you run the audit where private services are reachable and the URLs are untrusted, isolate it at the network level.
 
 The text report shows control characters from the audited site as visible text (`\x1b`), so a page cannot recolour, rewrite or add report lines or send commands to your terminal. `--json` keeps the raw evidence: `JSON.stringify` escapes ESC and the other characters below U+0020, but leaves U+007F to U+009F, line separators and bidirectional controls as they are. If you print fields from the JSON yourself, pass them through the exported `sanitizeForTerminal` first.
 

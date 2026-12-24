@@ -1,12 +1,17 @@
 /**
- * SSRF-safe fetch used by every audit probe. The hostname blocklist mirrors the
- * hardened checker worker (`website/public/_worker.js`) — evaluated as numeric
- * IPs so IPv4-mapped IPv6, `::`, `fe80::/10`, and CGNAT cannot slip through.
+ * Guarded fetch used by every audit probe. Before each request, on every
+ * redirect hop, it refuses non-http(s) URLs, ports other than 80/443, reserved
+ * host names, literal addresses outside globally routable unicast space, and
+ * host names for which the system resolver returns such an address or no
+ * answer.
  *
- * The audit CLI runs on the user's own machine auditing their own site, so the
- * SSRF surface is lower than the hosted checker, but the same guard keeps the
- * probe honest and lets this module be reused by a future hosted audit.
+ * It does not pin the connection: the transport resolves the name again, so a
+ * DNS answer that changes between the check and the connect (DNS rebinding) is
+ * not caught, and behind an HTTP proxy the proxy resolves the name. Do not rely
+ * on it as the only barrier in front of a private network: a hosted or
+ * multi-tenant use needs a transport that connects to the checked address.
  */
+import { lookup as dnsLookup } from 'node:dns/promises';
 
 const DEFAULT_TIMEOUT_MS = 10_000;
 const DEFAULT_MAX_BYTES = 5 * 1024 * 1024;
@@ -18,7 +23,23 @@ export interface FetchOptions {
   maxBytes?: number;
   /** Read and return the response body (default true). */
   readBody?: boolean;
+  /** Resolves each hop's host name for the address check; defaults to `systemResolver`. */
+  resolveHost?: HostResolver;
 }
+
+/** `FetchResult.error` for a host name that resolves to an address that is not public. */
+export const NON_PUBLIC_HOST_ERROR = 'host-resolves-to-non-public-address';
+
+/** Every address a host name resolves to. A rejection or an empty list refuses the host. */
+export type HostResolver = (
+  hostname: string
+) => Promise<ReadonlyArray<{ address: string; family?: number }>>;
+
+/**
+ * The lookup Node's `fetch` makes (`getaddrinfo`, so hosts file and search
+ * domains included), with every A and AAAA address instead of the first one.
+ */
+export const systemResolver: HostResolver = (hostname) => dnsLookup(hostname, { all: true });
 
 export interface FetchResult {
   requestedUrl: string;
@@ -40,16 +61,24 @@ export function parseIpv4(value: string): number[] | null {
   return octets.some((octet) => octet > 255) ? null : octets;
 }
 
+/** Special-purpose IPv4 space (IANA registry): nothing here is a public website. */
 function isBlockedIpv4(octets: number[]): boolean {
-  const [first, second] = octets;
+  const [first, second, third] = octets;
   return (
     first === 0 ||
     first === 10 ||
     first === 127 ||
-    (first === 100 && second >= 64 && second <= 127) ||
-    (first === 169 && second === 254) ||
+    (first === 100 && second >= 64 && second <= 127) || // CGNAT
+    (first === 169 && second === 254) || // link-local
     (first === 172 && second >= 16 && second <= 31) ||
-    (first === 192 && second === 168)
+    (first === 192 && second === 168) ||
+    (first === 192 && second === 0 && third === 0) || // protocol assignments
+    (first === 192 && second === 0 && third === 2) || // documentation
+    (first === 192 && second === 88 && third === 99) || // 6to4 relay anycast
+    (first === 198 && (second === 18 || second === 19)) || // benchmarking
+    (first === 198 && second === 51 && third === 100) || // documentation
+    (first === 203 && second === 0 && third === 113) || // documentation
+    first >= 224 // multicast, reserved, broadcast
   );
 }
 
@@ -98,16 +127,22 @@ export function parseIpv6(value: string): number[] | null {
   return groups;
 }
 
+/**
+ * An allowlist: only global unicast (`2000::/3`) minus its special-purpose
+ * blocks passes, so `::1`, `fc00::/7`, `fe80::/10`, multicast and any space
+ * assigned later are refused without being named. Two prefixes carry an IPv4
+ * address and take its verdict: IPv4-mapped, and the NAT64 well-known prefix,
+ * which is how every IPv4-only public site resolves on an IPv6-only network.
+ */
 function isBlockedIpv6(groups: number[]): boolean {
-  const [first] = groups;
-  if (groups.every((group) => group === 0)) return true;
-  if (groups.slice(0, 7).every((group) => group === 0) && groups[7] === 1) {
-    return true;
-  }
+  const [first, second] = groups;
   const mapped =
     groups.slice(0, 5).every((group) => group === 0) && groups[5] === 0xffff;
-  const compatible = groups.slice(0, 6).every((group) => group === 0);
-  if (mapped || compatible) {
+  const nat64 =
+    first === 0x64 &&
+    second === 0xff9b &&
+    groups.slice(2, 6).every((group) => group === 0);
+  if (mapped || nat64) {
     return isBlockedIpv4([
       groups[6] >> 8,
       groups[6] & 0xff,
@@ -116,38 +151,116 @@ function isBlockedIpv6(groups: number[]): boolean {
     ]);
   }
   return (
-    (first & 0xfe00) === 0xfc00 ||
-    (first & 0xffc0) === 0xfe80 ||
-    (first & 0xffc0) === 0xfec0
+    (first & 0xe000) !== 0x2000 ||
+    (first === 0x2001 && second < 0x200) || // 2001::/23: Teredo, protocol assignments
+    (first === 0x2001 && second === 0xdb8) || // documentation
+    first === 0x2002 || // 6to4
+    (first === 0x3fff && second < 0x1000) // documentation, 3fff::/20
   );
 }
 
+/** Lowercase, without the trailing dots that name the DNS root (`localhost.`). */
+export function normalizeHostname(hostname: string): string {
+  let end = hostname.length;
+  while (end > 0 && hostname[end - 1] === '.') end -= 1;
+  return hostname.slice(0, end).toLowerCase();
+}
+
+/** Names reserved for the local machine or a private network, subdomains included. */
+const LOCAL_NAMES = ['localhost', 'local', 'internal', 'home.arpa'];
+
+/** The verdict on the text of a URL's hostname alone; no name is resolved. */
 export function isBlockedHostname(hostname: string): boolean {
-  const lower = hostname.toLowerCase();
-  if (
-    lower === 'localhost' ||
-    lower.endsWith('.localhost') ||
-    lower.endsWith('.local')
-  ) {
+  const name = normalizeHostname(hostname);
+  if (name === '') return true;
+  if (LOCAL_NAMES.some((local) => name === local || name.endsWith(`.${local}`))) {
     return true;
   }
-  const ipv4 = parseIpv4(lower);
+  const ipv4 = parseIpv4(name);
   if (ipv4) return isBlockedIpv4(ipv4);
-  const ipv6 = parseIpv6(lower.replace(/^\[|\]$/g, ''));
-  if (ipv6) return isBlockedIpv6(ipv6);
+  if (name.startsWith('[') || name.includes(':')) {
+    const ipv6 = parseIpv6(name.replace(/^\[|\]$/g, ''));
+    return ipv6 === null || isBlockedIpv6(ipv6);
+  }
   return false;
 }
 
 /**
- * http(s) only, no blocked hostname, and no port other than the scheme default
- * (80/443): the same rule the hosted checker applies to every hop, so the
- * collector and the worker refuse the same URLs. `URL` elides a default port,
- * so `url.port` is empty for `http://host:80/` and `https://host:443/`.
+ * The verdict on an address as a resolver returns it. Anything that does not
+ * parse is blocked. `URL` rewrites the textual IPv6 forms (`::127.0.0.1`) to
+ * plain groups first.
+ */
+export function isBlockedAddress(address: string): boolean {
+  if (typeof address !== 'string') return true;
+  const value = address.trim().toLowerCase();
+  if (!value.includes(':')) {
+    const ipv4 = parseIpv4(value);
+    return ipv4 === null || isBlockedIpv4(ipv4);
+  }
+  const [unzoned] = value.split('%');
+  if (!/^[0-9a-f:.]+$/.test(unzoned)) return true;
+  try {
+    const ipv6 = parseIpv6(new URL(`http://[${unzoned}]/`).hostname.slice(1, -1));
+    return ipv6 === null || isBlockedIpv6(ipv6);
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * http(s) only, no blocked hostname, and no port other than 80/443. `URL`
+ * elides a default port, so `url.port` is empty for `http://host:80/` and
+ * `https://host:443/`. Text only: `checkHopTarget` also looks at what the
+ * hostname resolves to.
  */
 export function isFetchableUrl(url: URL): boolean {
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return false;
   if (isBlockedHostname(url.hostname)) return false;
   return url.port === '' || url.port === '80' || url.port === '443';
+}
+
+/** Settles like `promise`, or rejects with an `AbortError` once `signal` aborts. */
+function raceAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      const error = new Error('This operation was aborted');
+      error.name = 'AbortError';
+      reject(error);
+    };
+    if (signal.aborted) onAbort();
+    else signal.addEventListener('abort', onAbort, { once: true });
+    promise
+      .then(resolve, reject)
+      .finally(() => signal.removeEventListener('abort', onAbort));
+  });
+}
+
+/**
+ * The check that runs directly before each request: the text rules, then every
+ * address the hostname resolves to. One blocked address refuses the host, and
+ * so does a resolver that fails or returns nothing. The name goes to the
+ * resolver exactly as the transport will ask for it (trailing dot kept), and no
+ * verdict is cached. Literal addresses are judged by the text rules alone,
+ * because the transport makes no lookup for them. Rejects with an `AbortError`
+ * when `signal` aborts first: a system lookup cannot be cancelled.
+ */
+export async function checkHopTarget(
+  url: URL,
+  resolveHost: HostResolver,
+  signal: AbortSignal
+): Promise<'ok' | 'blocked' | 'blocked-address' | 'dns-error'> {
+  if (!isFetchableUrl(url)) return 'blocked';
+  const { hostname } = url;
+  if (hostname.startsWith('[') || parseIpv4(hostname)) return 'ok';
+  let addresses: Awaited<ReturnType<HostResolver>>;
+  try {
+    addresses = await raceAbort((async () => resolveHost(hostname))(), signal);
+  } catch (error) {
+    if (signal.aborted) throw error;
+    return 'dns-error';
+  }
+  if (!Array.isArray(addresses) || addresses.length === 0) return 'dns-error';
+  return addresses.some((entry) => isBlockedAddress(entry?.address)) ? 'blocked-address' : 'ok';
 }
 
 async function readBounded(
@@ -181,7 +294,11 @@ async function readBounded(
   return { text: buffer.toString('utf8'), bytes: total };
 }
 
-/** Fetch a URL with a spoofed user-agent, SSRF-safe manual redirects, timeout, and a size bound. */
+/**
+ * Fetch a URL with a spoofed user-agent, manual redirects re-checked per hop
+ * (see the file header for what the check covers), a timeout per hop, and a size
+ * bound.
+ */
 export async function safeFetch(
   targetUrl: string,
   options: FetchOptions
@@ -189,6 +306,7 @@ export async function safeFetch(
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES;
   const readBody = options.readBody ?? true;
+  const resolveHost = options.resolveHost ?? systemResolver;
 
   const base: FetchResult = {
     requestedUrl: targetUrl,
@@ -204,19 +322,28 @@ export async function safeFetch(
 
   let currentUrl: string;
   try {
-    const parsed = new URL(targetUrl);
-    if (!isFetchableUrl(parsed)) {
-      return { ...base, blocked: true, error: 'blocked-by-ssrf-rules' };
-    }
-    currentUrl = parsed.toString();
+    currentUrl = new URL(targetUrl).toString();
   } catch {
     return { ...base, error: 'invalid-url' };
   }
+
+  // The redirect answer that led to the current hop: a refused hop reports it.
+  let redirect: Pick<FetchResult, 'finalUrl' | 'status' | 'headers' | 'redirects'> | null = null;
 
   for (let hop = 0; hop < MAX_REDIRECTS; hop += 1) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
+      const verdict = await checkHopTarget(new URL(currentUrl), resolveHost, controller.signal);
+      if (verdict === 'blocked') {
+        return { ...base, ...redirect, blocked: true, error: 'blocked-by-ssrf-rules' };
+      }
+      if (verdict === 'blocked-address') {
+        return { ...base, ...redirect, blocked: true, error: NON_PUBLIC_HOST_ERROR };
+      }
+      if (verdict === 'dns-error') {
+        return { ...base, finalUrl: currentUrl, redirects: hop, error: 'network-error' };
+      }
       const response = await fetch(currentUrl, {
         redirect: 'manual',
         signal: controller.signal,
@@ -257,6 +384,7 @@ export async function safeFetch(
             error: 'invalid-redirect-target',
           };
         }
+        // Also covers the last hop, whose target never reaches the check above.
         if (!isFetchableUrl(nextUrl)) {
           return {
             ...base,
@@ -270,6 +398,7 @@ export async function safeFetch(
         }
         await response.body?.cancel().catch(() => undefined);
         currentUrl = nextUrl.toString();
+        redirect = { finalUrl: currentUrl, status: response.status, headers, redirects: hop };
         continue;
       }
 

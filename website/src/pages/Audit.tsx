@@ -140,7 +140,7 @@ function Audit() {
           <p>
             The exported analyzers (<code>analyzeCrawlerAccess</code>,{' '}
             <code>analyzeRobots</code>, <code>analyzeJsDependence</code>,{' '}
-            <code>analyzeMachineReadable</code>) and the SSRF-safe{' '}
+            <code>analyzeMachineReadable</code>) and the guarded{' '}
             <code>safeFetch</code> are available for building custom pipelines.
           </p>
         </section>
@@ -168,7 +168,7 @@ function Audit() {
           </details>
           <details>
             <summary>Is it safe to point at any URL?</summary>
-            <p>Requests use an SSRF-safe fetch: localhost, private, loopback, link-local, CGNAT, and IPv6-bypass address forms are refused, redirects are followed manually and re-validated per hop, and responses are size- and time-bounded. The blocklist mirrors the hosted checker.</p>
+            <p>Requests go through a guarded fetch. Before every request, including each redirect hop, it refuses anything that is not http(s) on port 80 or 443, the names localhost, .localhost, .local, .internal and home.arpa, literal loopback, private, link-local, CGNAT, multicast, reserved and documentation addresses in IPv4 and in their IPv6 forms, and any hostname that the system resolver maps to one of those addresses or cannot resolve. Responses are size- and time-bounded. This is a check before the connection, not a pinned connection. The name is resolved again when the request is sent, so a DNS server that changes its answer between the two lookups (DNS rebinding) can still steer a request to a private address, and behind an HTTP proxy the proxy resolves the name. If you run the audit where private services are reachable and the URLs are untrusted, isolate it at the network level.</p>
           </details>
           <details>
             <summary>How is this different from the website checker?</summary>

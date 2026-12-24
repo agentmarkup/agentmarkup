@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { isBlockedHostname, parseIpv4, parseIpv6 } from '../src/net.js';
 
-// Mirrors the checker worker's SSRF test vector so the two cannot drift.
+// Started from the checker worker's vector; the audit adds ranges the worker does not have yet.
 function hostFor(rawUrl: string): boolean {
   return isBlockedHostname(new URL(rawUrl).hostname);
 }
@@ -28,6 +28,7 @@ describe('SSRF hostname blocklist', () => {
     'http://[febf::1]/',
     'http://[fc00::1]/',
     'http://[fd12:3456::1]/',
+    'http://[2001:db8::1]/',
   ];
   const ALLOW = [
     'http://example.com/',
@@ -40,7 +41,6 @@ describe('SSRF hostname blocklist', () => {
     'http://172.32.0.1/',
     'http://192.169.0.1/',
     'http://[2606:4700::1]/',
-    'http://[2001:db8::1]/',
     'http://1.1.1.1/',
   ];
 

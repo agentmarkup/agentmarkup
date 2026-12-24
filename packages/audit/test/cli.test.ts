@@ -50,6 +50,8 @@ describe('cli argument handling', () => {
     ['not a url', '--score'],
     ['ftp://example.com'],
     ['https://localhost/'],
+    ['http://localhost./'],
+    ['http://printer.local./'],
     ['https://user:pass@example.com/'],
     ['example.com', 'other.example.com'],
     ['example.com', '--typo'],

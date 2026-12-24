@@ -1,5 +1,6 @@
 import type { ScoreReport } from '@agentmarkup/core/score';
 import type { AuditReport } from './audit.js';
+import { HOST_REFUSAL_REASONS } from './collect.js';
 import type { AuditLevel } from './findings.js';
 
 const RESET = '\x1b[0m';
@@ -87,12 +88,15 @@ export function renderScoreLines(score: ScoreReport): string[] {
     // An unverified homepage that answered (429/5xx without challenge markers, or a
     // 2xx without a body) carries its status in the reason; it did not time out.
     const answered = score.blockedKind === 'http-status' ? undefined : score.blockedReason?.match(/HTTP (\d{3})/)?.[1];
+    const refused = [...HOST_REFUSAL_REASONS.values()].includes(score.blockedReason ?? '');
     lines.push(
-      score.blockedKind === 'http-status'
-        ? `  ${BOLD}Agent-readiness score${RESET}: not available - the ${t(score.blockedReason ?? 'homepage answered an error status')}, so there is nothing to score; make the site root serve a page`
-        : answered
-          ? `  ${BOLD}Agent-readiness score${RESET}: not available - the homepage answered HTTP ${t(answered)} ${Number(answered) >= 300 ? 'instead of a page' : 'without a readable page'} (never counted against the site); re-run in a few minutes`
-          : `  ${BOLD}Agent-readiness score${RESET}: not available - we could not reach the site in time; re-run`
+      refused
+        ? `  ${BOLD}Agent-readiness score${RESET}: not available - ${t(score.blockedReason)}`
+        : score.blockedKind === 'http-status'
+          ? `  ${BOLD}Agent-readiness score${RESET}: not available - the ${t(score.blockedReason ?? 'homepage answered an error status')}, so there is nothing to score; make the site root serve a page`
+          : answered
+            ? `  ${BOLD}Agent-readiness score${RESET}: not available - the homepage answered HTTP ${t(answered)} ${Number(answered) >= 300 ? 'instead of a page' : 'without a readable page'} (never counted against the site); re-run in a few minutes`
+            : `  ${BOLD}Agent-readiness score${RESET}: not available - we could not reach the site in time; re-run`
     );
     lines.push(`    ${DIM}catalog ${t(score.catalogVersion)}, formula ${t(score.formulaVersion)}, methodology: https://agentmarkup.dev/score/${RESET}`);
     return lines;
