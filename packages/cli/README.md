@@ -82,8 +82,8 @@ A missing file is not a finding. Add a config to have `check` compare the output
 |---|---|---|
 | `generate [outDir]` | Injects discovery links + JSON-LD into HTML and writes `llms.txt`, `llms-full.txt`, markdown mirrors, `robots.txt`, `_headers`. | `0` |
 | `generate [outDir] --dry-run` | Runs the full pass in memory and reports planned writes; mutates nothing. | `0` |
-| `init [dir] --site <url>` | Writes `agentmarkup.config.mjs` in the working directory from the HTML in `dir` (default `.`). | `0`, or `1` if a config exists and `--force` is not set. |
-| `init [dir] --site <url> --dry-run` | Prints that config to stdout and writes nothing. | `0` |
+| `init [dir] --site <url>` | Writes `agentmarkup.config.mjs` in the working directory from the HTML in `dir` (default `.`). | `0`, or `1` if a config exists and `--force` is not set, `dir` is missing or has no HTML pages, or a file cannot be read or written. |
+| `init [dir] --site <url> --dry-run` | Prints that config to stdout and writes nothing. | `0`, or `1` if `dir` is missing or has no HTML pages, or a file cannot be read. |
 | `check [outDir]` | Reads the built files and reports validation findings without writing. | `1` on errors, or on warnings with `--strict`. Otherwise `0`. |
 
 Run one command per output directory. Extra directories, unknown options and options that belong to another command (such as `generate --strict` or `check --dry-run`) exit with code `2` before the CLI loads your config or writes files. So do `init` without a valid `--site` and `check` with neither a config nor a directory.
@@ -101,7 +101,7 @@ For framework exports, run `agentmarkup check out --strict` (Next.js) or `agentm
 - `--strict` — (check) treat warnings as failures.
 - `--site <url>` - (init, required) absolute `http(s)` URL the site is published at.
 - `--name <text>` - (init) site name.
-- `--force` - (init) overwrite an existing config.
+- `--force` - (init) overwrite an existing config. An older `agentmarkup.config.js` or `.cjs` is kept, and the new `.mjs` file takes precedence over it.
 - `-h, --help`, `-v, --version`.
 
 ### Output directory resolution

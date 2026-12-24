@@ -1,5 +1,5 @@
 import { writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { printReport } from '@agentmarkup/core';
 import {
   isAbsoluteHttpUrl,
@@ -265,6 +265,11 @@ async function runInit(args: ParsedArgs, cwd: string): Promise<number> {
     process.stdout.write(
       `Wrote ${INIT_CONFIG_FILE} (${pageCount} page(s)). Review it, then run "agentmarkup generate".\n`
     );
+    if (existing && basename(existing) !== INIT_CONFIG_FILE) {
+      process.stderr.write(
+        `warning: ${existing} is still present; ${INIT_CONFIG_FILE} takes precedence over it.\n`
+      );
+    }
     return 0;
   } catch (error) {
     process.stderr.write(`agentmarkup: ${errorMessage(error)}\n`);

@@ -691,9 +691,8 @@ describe('@agentmarkup/cli init', () => {
 
   it('leads to output that passes check --strict', async () => {
     const body = `<p>${'Plenty of useful text about this page. '.repeat(4)}</p></body>`;
-    // Core does not encode a literal % in mirror URLs, so its coverage check warns on one.
     const { root } = await createFixture(
-      Object.fromEntries(Object.entries(FILES).map(([file, html]) => [file.replace('%', ''), html.replace('</body>', body)]))
+      Object.fromEntries(Object.entries(FILES).map(([file, html]) => [file, html.replace('</body>', body)]))
     );
     expect(await run(['init', 'site', ...SITE], { cwd: root })).toBe(0);
     expect(await run(['generate'], { cwd: root })).toBe(0);
@@ -713,6 +712,19 @@ describe('@agentmarkup/cli init', () => {
     expect(await run(['init', 'site', ...SITE], { cwd: other.root })).toBe(1);
     expect(existsSync(join(other.root, CONFIG))).toBe(false);
   });
+
+  it.each(['agentmarkup.config.js', 'agentmarkup.config.cjs'])(
+    'says that %s is left in place after --force',
+    async (name) => {
+      const { root } = await createFixture({
+        'site/index.html': '<title>Home</title>',
+        [name]: '// old',
+      });
+      expect(await run(['init', 'site', ...SITE, '--force'], { cwd: root })).toBe(0);
+      expect(stderr()).toContain(`${name} is still present; agentmarkup.config.mjs takes precedence`);
+      expect(await readFile(join(root, name), 'utf8')).toBe('// old');
+    }
+  );
 
   it('prints the same bytes with --dry-run that it writes', async () => {
     const { root } = await createFixture(FILES);
