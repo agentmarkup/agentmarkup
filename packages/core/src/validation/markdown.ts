@@ -1,5 +1,6 @@
 import { markdownHrefForPagePath, normalizePagePath } from '../html.js';
 import { alternateHrefs } from '../alternate-links.js';
+import { stripGeneratedPreamble } from '../generators/markdown-preamble.js';
 import type {
   ResolvedLlmsTxtSection,
   ValidationResult,
@@ -9,7 +10,7 @@ export function validateMarkdownContent(
   markdown: string,
   pagePath?: string
 ): ValidationResult[] {
-  const body = stripMarkdownPreamble(markdown);
+  const body = stripGeneratedPreamble(markdown);
   const text = body
     .replace(/```[^\n]*\n([\s\S]*?)```/g, ' $1 ')
     .replace(/`([^`\n]+)`/g, '$1')
@@ -98,53 +99,6 @@ export function validateLlmsTxtMarkdownCoverage(
   }
 
   return results;
-}
-
-function stripMarkdownPreamble(markdown: string): string {
-  const lines = markdown.trim().split('\n');
-
-  trimLeadingBlankLines(lines);
-
-  if (lines[0]?.startsWith('# ')) {
-    lines.shift();
-  }
-
-  stripGeneratedMarkdownMetadata(lines);
-
-  if (lines[0]?.startsWith('# ')) {
-    lines.shift();
-  }
-
-  trimLeadingBlankLines(lines);
-  return lines.join('\n').trim();
-}
-
-function stripGeneratedMarkdownMetadata(lines: string[]): void {
-  while (true) {
-    trimLeadingBlankLines(lines);
-
-    if (lines[0]?.startsWith('> ')) {
-      while (lines[0]?.startsWith('> ')) {
-        lines.shift();
-      }
-      continue;
-    }
-
-    if (lines[0]?.startsWith('Source: ') || lines[0]?.startsWith('By ')) {
-      lines.shift();
-      continue;
-    }
-
-    break;
-  }
-
-  trimLeadingBlankLines(lines);
-}
-
-function trimLeadingBlankLines(lines: string[]): void {
-  while (lines[0]?.trim() === '') {
-    lines.shift();
-  }
 }
 
 function getRequiredMarkdownUrl(entry: ResolvedLlmsTxtSection['entries'][number]): string | null {

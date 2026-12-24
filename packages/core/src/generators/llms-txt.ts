@@ -1,5 +1,6 @@
 import { alternateHrefs, escapeAttribute } from '../alternate-links.js';
 import { isMarkdownPageExcluded, markdownHrefForPagePath } from '../html.js';
+import { stripGeneratedPreamble } from './markdown-preamble.js';
 import type {
   AgentMarkupConfig,
   ResolvedLlmsTxtEntry,
@@ -178,7 +179,7 @@ export function generateLlmsFullTxt(
         lines.push(`Preferred fetch: ${entry.url}`);
       }
 
-      const normalizedBody = stripEmbeddedMarkdownPreamble(inlineContent);
+      const normalizedBody = stripGeneratedPreamble(inlineContent);
       if (normalizedBody) {
         lines.push('');
         lines.push(normalizedBody);
@@ -293,53 +294,6 @@ function resolveLlmsFullContent(
       : null) ??
     null
   );
-}
-
-function stripEmbeddedMarkdownPreamble(markdown: string): string {
-  const lines = markdown.trim().split('\n');
-
-  trimLeadingBlankLines(lines);
-
-  if (lines[0]?.startsWith('# ')) {
-    lines.shift();
-  }
-
-  stripGeneratedMarkdownMetadata(lines);
-
-  if (lines[0]?.startsWith('# ')) {
-    lines.shift();
-  }
-
-  trimLeadingBlankLines(lines);
-  return lines.join('\n').trim();
-}
-
-function stripGeneratedMarkdownMetadata(lines: string[]): void {
-  while (true) {
-    trimLeadingBlankLines(lines);
-
-    if (lines[0]?.startsWith('> ')) {
-      while (lines[0]?.startsWith('> ')) {
-        lines.shift();
-      }
-      continue;
-    }
-
-    if (lines[0]?.startsWith('Source: ') || lines[0]?.startsWith('By ')) {
-      lines.shift();
-      continue;
-    }
-
-    break;
-  }
-
-  trimLeadingBlankLines(lines);
-}
-
-function trimLeadingBlankLines(lines: string[]): void {
-  while (lines[0]?.trim() === '') {
-    lines.shift();
-  }
 }
 
 function resolveUrl(site: string, path: string): string {
