@@ -15,6 +15,7 @@ import {
   replaceTags,
   scanBlocks,
 } from '../html-scan.js';
+import { readTag } from '../html-tokens.js';
 import { findBlockedCrawlers } from '../generators/robots-txt.js';
 import type { AiCrawlersConfig } from '../types.js';
 
@@ -166,21 +167,6 @@ export interface TagToken {
 
 const RAW_TEXT_ELEMENTS = new Set(['script', 'style']);
 
-function isNameChar(code: number): boolean {
-  return (
-    (code >= 97 && code <= 122) ||
-    (code >= 65 && code <= 90) ||
-    (code >= 48 && code <= 57) ||
-    code === 45 ||
-    code === 58 ||
-    code === 95
-  );
-}
-
-function isSpace(code: number): boolean {
-  return code === 32 || code === 9 || code === 10 || code === 13 || code === 12;
-}
-
 /**
  * Walks the markup once and returns every tag with its attributes (names lowercased,
  * values entity-decoded). Comments, doctype and processing instructions are skipped;
@@ -208,103 +194,23 @@ export function tokenizeTags(html: string): TagToken[] {
       i = end === -1 ? length : end + 1;
       continue;
     }
-    let pos = lt + 1;
-    let closing = false;
-    if (next === 47) {
-      closing = true;
-      pos += 1;
-    }
-    const nameStart = pos;
-    while (pos < length && isNameChar(html.charCodeAt(pos))) {
-      pos += 1;
-    }
-    if (pos === nameStart) {
+    const tag = readTag(html, lt);
+    if (!tag) {
       i = lt + 1;
       continue;
     }
-    const name = html.slice(nameStart, pos).toLowerCase();
+    const { name, closing, selfClosing, end } = tag;
     const attrs: Record<string, string> = {};
-    let selfClosing = false;
-    let closed = false;
-    while (pos < length) {
-      const code = html.charCodeAt(pos);
-      if (isSpace(code)) {
-        pos += 1;
-        continue;
-      }
-      if (code === 62) {
-        pos += 1;
-        closed = true;
-        break;
-      }
-      if (code === 47) {
-        if (html.charCodeAt(pos + 1) === 62) {
-          selfClosing = true;
-          pos += 2;
-          closed = true;
-          break;
-        }
-        pos += 1;
-        continue;
-      }
-      const attrStart = pos;
-      while (pos < length) {
-        const c = html.charCodeAt(pos);
-        if (isSpace(c) || c === 61 || c === 62 || (c === 47 && html.charCodeAt(pos + 1) === 62)) {
-          break;
-        }
-        pos += 1;
-      }
-      const attrName = html.slice(attrStart, pos).toLowerCase();
-      if (!attrName) {
-        pos += 1;
-        continue;
-      }
-      let value = '';
-      let probe = pos;
-      while (probe < length && isSpace(html.charCodeAt(probe))) {
-        probe += 1;
-      }
-      if (html.charCodeAt(probe) === 61) {
-        probe += 1;
-        while (probe < length && isSpace(html.charCodeAt(probe))) {
-          probe += 1;
-        }
-        const quote = html.charCodeAt(probe);
-        if (quote === 34 || quote === 39) {
-          const endQuote = html.indexOf(String.fromCharCode(quote), probe + 1);
-          if (endQuote === -1) {
-            value = html.slice(probe + 1);
-            pos = length;
-          } else {
-            value = html.slice(probe + 1, endQuote);
-            pos = endQuote + 1;
-          }
-        } else {
-          const valueStart = probe;
-          while (probe < length) {
-            const c = html.charCodeAt(probe);
-            if (isSpace(c) || c === 62) {
-              break;
-            }
-            probe += 1;
-          }
-          value = html.slice(valueStart, probe);
-          pos = probe;
-        }
-      }
-      if (!(attrName in attrs)) {
-        attrs[attrName] = decodeEntities(value);
+    for (const key of Object.keys(tag.attrs)) {
+      if (!(key in attrs)) {
+        attrs[key] = decodeEntities(tag.attrs[key]);
       }
     }
-    if (!closed) {
-      pos = length;
-    }
-    tokens.push({ name, attrs, start: lt, end: pos, closing, selfClosing });
-    i = pos;
+    tokens.push({ name, attrs, start: lt, end, closing, selfClosing });
+    i = end;
     if (!closing && RAW_TEXT_ELEMENTS.has(name)) {
       lower ??= asciiLower(html);
-      const closeAt = lower.indexOf(`</${name}`, pos);
+      const closeAt = lower.indexOf(`</${name}`, end);
       i = closeAt === -1 ? length : closeAt;
     }
   }

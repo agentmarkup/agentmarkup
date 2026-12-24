@@ -396,7 +396,7 @@ describe('generatePageMarkdown tables', () => {
       lines(
         '| Name | Notes |',
         '| --- | --- |',
-        '| [Link](/a) **bold** *it* | x \\| y next line `a\\|b` <T> |'
+        '| [Link](/a) **bold** *it* | x \\| y next line `a\\|b` \\<T> |'
       )
     );
   });

@@ -1,5 +1,9 @@
 import { markdownHrefForPagePath } from '../html.js';
 import { escapeAttribute } from '../alternate-links.js';
+import { scanHtml } from '../html-tokens.js';
+import { collapseLine, decodeReferences, encodeUrl, escapeProse } from './markdown-text.js';
+import { ElementStack, findEndless, isAriaHidden, lacksDoctype, type Attributes, type OpenElement, type PageFacts } from './markdown-elements.js';
+import { renderMarkdown, type Range } from './markdown-walker.js';
 
 export interface PageMarkdownOptions {
   html: string;
@@ -7,102 +11,75 @@ export interface PageMarkdownOptions {
   siteUrl?: string;
 }
 
-type TableContent = Array<string | TableNode>;
-
-interface TableCell {
-  content: TableContent;
-  span: number;
-}
-
-interface TableRow {
-  section: 'thead' | 'tbody' | 'tfoot';
-  cells: TableCell[];
-}
-
-interface TableNode {
-  caption: TableContent;
-  stray: TableContent;
-  rows: TableRow[];
-}
-
 interface HeadMetadata {
+  /** Decoded text on one line, not escaped. */
   title: string | null;
   description: string | null;
   canonical: string | null;
 }
 
-const PRE_BLOCK_RE = /<pre\b[^>]*>([\s\S]*?)<\/pre>/gi;
-const TABLE_TAG_START = 'table|thead|tbody|tfoot|tr|th|td|caption)(?=[\\s/>])';
-// A `>` inside a quoted attribute value does not end the tag. The alternatives
-// start with different characters, so the repetition cannot backtrack badly.
-const QUOTED_ATTRIBUTES = `(?:=\\s*"[^"]*"|=\\s*'[^']*'|=(?!\\s*["'])|[^>"'=])*`;
-// Comments are matched so that tags inside them are ignored. A tag with a stray
-// quote falls through to the last alternative and ends at the first `>`.
-const TABLE_TOKEN_SOURCE = [
-  '<!--(?:[\\s\\S]*?-->|[\\s\\S]*$)',
-  `<(?<slash>\\/?)(?<name>${TABLE_TAG_START}(?<attributes>${QUOTED_ATTRIBUTES})>`,
-  `<(?<looseSlash>\\/?)(?<looseName>${TABLE_TAG_START}(?<looseAttributes>[^>]*)>`,
-].join('|');
-// Bounds recursion depth and row padding on pathological input.
-const MAX_TABLE_DEPTH = 32;
-const MAX_TABLE_COLUMNS = 100;
-const TAGS_TO_REMOVE_RE =
-  /<(script|style|template|svg|canvas|iframe|form|button)\b[^>]*>[\s\S]*?<\/\1>/gi;
-const LAYOUT_TAGS_RE = /<(nav|header|footer|aside)\b[^>]*>[\s\S]*?<\/\1>/gi;
-const NOSCRIPT_RE = /<noscript\b[^>]*>([\s\S]*?)<\/noscript>/gi;
-const UI_CHROME_RE = [
-  /<button\b[^>]*class=(['"])[^'"]*copy-btn[^'"]*\1[^>]*>[\s\S]*?<\/button>/gi,
-  // Remove the gutter as a unit. Numeric spans outside it may be real code or data.
-  /<span\b[^>]*class=(['"])[^'"]*line-numbers[^'"]*\1[^>]*>(?:\s*<span\b[^>]*>[^<]*<\/span>)*[^<]*<\/span>/gi,
-  /<[^>]+\baria-hidden=(['"])true\1[^>]*>[\s\S]*?<\/[^>]+>/gi,
-];
-const ENTITY_MAP: Record<string, string> = {
-  nbsp: ' ',
-  amp: '&',
-  lt: '<',
-  gt: '>',
-  quot: '"',
-  apos: "'",
-  '#39': "'",
-  middot: '·',
-  ndash: '–',
-  mdash: '—',
-  hellip: '…',
-  lsquo: '‘',
-  rsquo: '’',
-  ldquo: '“',
-  rdquo: '”',
-};
+interface PageOutline extends HeadMetadata {
+  main: Range | null;
+  article: Range | null;
+  body: Range | null;
+  noscripts: Range[];
+  facts: PageFacts;
+}
 
+/** Below this many characters a body is a client shell and its noscript content is used. */
+const MIN_BODY_TEXT = 40;
+
+/**
+ * Longest page, in characters, that gets a mirror. Escaping makes one character of HTML
+ * up to nine of Markdown, and V8 ends the process, without an exception, on arrays that
+ * grow past its limits while a string is built.
+ */
+export const MAX_PAGE_LENGTH = 16 * 1024 * 1024;
+
+/** Empty when the page has nothing to show or is longer than `MAX_PAGE_LENGTH`: callers write no mirror then. */
 export function generatePageMarkdown(options: PageMarkdownOptions): string {
-  const metadata = extractHeadMetadata(options.html);
-  const contentHtml = extractContentHtml(options.html);
-  const markdownBody = htmlFragmentToMarkdown(contentHtml);
+  if (options.html.length > MAX_PAGE_LENGTH) {
+    return '';
+  }
+  const outline = scanPage(options.html);
   const lines: string[] = [];
-  const sourceUrl = resolveMarkdownCanonicalUrl(options, metadata);
+  const title = outline.title ? `# ${escapeProse(outline.title)}` : null;
+  const sourceUrl = resolveMarkdownCanonicalUrl(options, outline);
 
-  if (metadata.title) {
-    lines.push(`# ${metadata.title}`);
+  if (title) {
+    lines.push(title);
   }
 
-  if (metadata.description) {
+  if (outline.description) {
     lines.push('');
-    lines.push(`> ${metadata.description}`);
+    lines.push(`> ${escapeProse(outline.description)}`);
   }
 
   if (sourceUrl) {
     lines.push('');
-    lines.push(`Source: ${sourceUrl}`);
+    lines.push(`Source: ${encodeUrl(collapseLine(sourceUrl).trim())}`);
   }
 
-  const normalizedBody = stripDuplicateTitle(markdownBody, metadata.title);
-  if (normalizedBody) {
+  const body = stripDuplicateTitle(renderContent(options.html, outline), title);
+  if (body) {
     lines.push('');
-    lines.push(normalizedBody);
+    lines.push(body);
   }
 
-  const output = lines.join('\n').trim();
+  const output = escapeFrontMatter(lines.join('\n').trim());
   return output ? `${output}\n` : '';
+}
+
+/**
+ * A first line that opens front matter (YAML, TOML, JSON and two rarer markers) would
+ * take the lines up to its closing marker with it, the opening fence of a code block included.
+ */
+function escapeFrontMatter(markdown: string): string {
+  if (/^---(?:\n|$)/.test(markdown)) {
+    // A thematic break, written with the marker that has no second meaning.
+    return `***${markdown.slice(3)}`;
+  }
+  return /^(?:---|\+\+\+|;;;|= yaml =|\{)/.test(markdown) ? `\\${markdown}` : markdown;
 }
 
 export function generateMarkdownAlternateLink(pagePath: string, basePath = ''): string {
@@ -114,7 +91,7 @@ export function generateMarkdownAlternateLink(pagePath: string, basePath = ''): 
 
 export function resolveMarkdownCanonicalUrl(
   options: PageMarkdownOptions,
-  metadata = extractHeadMetadata(options.html)
+  metadata: HeadMetadata = scanPage(options.html.slice(0, MAX_PAGE_LENGTH))
 ): string | null {
   if (metadata.canonical) {
     return metadata.canonical;
@@ -128,448 +105,186 @@ export function resolveMarkdownCanonicalUrl(
   return options.pagePath === '/' ? `${base}/` : `${base}${options.pagePath}`;
 }
 
-function extractHeadMetadata(html: string): HeadMetadata {
+/** Tracks the range of the first element of a name, same-name nesting honoured. */
+class ElementRange {
+  range: Range | null = null;
+  private depth = 0;
+
+  constructor(private readonly documentEnd: number) {}
+
+  /** A hidden element is no candidate, but its closing tag must not end the range around it. */
+  open(contentStart: number, hidden: boolean): void {
+    if (!this.range) {
+      if (hidden) {
+        return;
+      }
+      this.range = { start: contentStart, end: this.documentEnd };
+      this.depth = 1;
+    } else if (this.depth > 0) {
+      this.depth += 1;
+    }
+  }
+
+  /** True when this closes the element. */
+  close(contentEnd: number): boolean {
+    if (this.depth === 0 || (this.depth -= 1) > 0) {
+      return false;
+    }
+    this.range!.end = contentEnd;
+    return true;
+  }
+}
+
+/** Follows which parts of the page a mirror leaves out, so that no root, title or fallback is taken from one. */
+class HiddenParts extends ElementStack<OpenElement> {
+  get hidden(): boolean {
+    return this.skipping;
+  }
+
+  protected createFrame(name: string, start: number): OpenElement {
+    return { name, start };
+  }
+
+  /** A form around the content root is a page wrapper (ASP.NET puts one around every page), not a widget. */
+  protected override isSkipped(name: string, attrs: Attributes): boolean {
+    return name === 'form' ? isAriaHidden(attrs) : super.isSkipped(name, attrs);
+  }
+
+  protected enter(): void {}
+  protected leave(): void {}
+  protected voidElement(): void {}
+}
+
+/**
+ * One pass for the head metadata and the content candidates. Tags in comments, scripts
+ * and attribute values are not reported by the scanner, so none can be forged there.
+ */
+function scanPage(html: string): PageOutline {
+  const length = html.length;
+  const roots = {
+    main: new ElementRange(length),
+    article: new ElementRange(length),
+    body: new ElementRange(length),
+  };
+  const rootOf = (name: string): ElementRange | null =>
+    name === 'main' || name === 'article' || name === 'body' ? roots[name] : null;
+  const noscripts: Range[] = [];
+  let noscript = new ElementRange(length);
+  let title: string | null = null;
+  let description: string | null = null;
+  let canonical: string | null = null;
+  let titleState: 'before' | 'inside' | 'done' = 'before';
+  const endless = findEndless(html);
+  const facts: PageFacts = { endless: (start) => endless.has(start), quirks: lacksDoctype(html) };
+  const parts = new HiddenParts(false, facts);
+
+  scanHtml(html, {
+    text(start, end) {
+      if (titleState === 'inside') {
+        title = oneLine(html.slice(start, end));
+      }
+    },
+    open(name, attrs, selfClosing, start, end) {
+      const inHidden = parts.hidden;
+      parts.open(name, attrs, selfClosing, start);
+      // An implied end tag may just have ended the hidden part.
+      const { hidden } = parts;
+      if (inHidden && hidden) {
+        return;
+      }
+      if (name === 'title') {
+        titleState = titleState === 'before' && !hidden ? 'inside' : titleState;
+      } else if (name === 'meta') {
+        if (attrs.name?.trim().toLowerCase() === 'description') {
+          description ??= oneLine(attrs.content ?? '');
+        }
+      } else if (name === 'link') {
+        canonical ??= canonicalHref(attrs);
+      } else if (name === 'noscript') {
+        noscript.open(end, hidden);
+      } else {
+        rootOf(name)?.open(end, hidden);
+      }
+    },
+    close(name, start) {
+      parts.close(name);
+      if (parts.hidden) {
+        return;
+      }
+      if (name === 'title') {
+        titleState = titleState === 'inside' ? 'done' : titleState;
+      } else if (name === 'noscript') {
+        if (noscript.close(start)) {
+          noscripts.push(noscript.range!);
+          noscript = new ElementRange(length);
+        }
+      } else {
+        rootOf(name)?.close(start);
+      }
+    },
+  });
+  if (noscript.range) {
+    noscripts.push(noscript.range);
+  }
+
   return {
-    title: extractHeadValue(html, /<title\b[^>]*>([\s\S]*?)<\/title>/i),
-    description: extractHeadValue(
-      html,
-      /<meta\b[^>]*name=(['"])description\1[^>]*content=(['"])([\s\S]*?)\2[^>]*>/i,
-      3
-    ),
-    canonical: extractCanonicalLink(html),
+    title,
+    description,
+    canonical,
+    main: roots.main.range,
+    article: roots.article.range,
+    body: roots.body.range,
+    noscripts,
+    facts,
   };
 }
 
-function extractCanonicalLink(html: string): string | null {
-  for (const match of html.matchAll(/<link\b[^>]*>/gi)) {
-    const rel = extractAttributeValue(match[0], 'rel');
-    if (!rel?.toLowerCase().split(/\s+/).includes('canonical')) {
-      continue;
-    }
-
-    const href = extractAttributeValue(match[0], 'href');
-    if (href) {
-      return href;
-    }
-  }
-
-  return null;
+function oneLine(source: string): string | null {
+  return collapseLine(decodeReferences(source, 'text')).trim() || null;
 }
 
-function extractAttributeValue(tag: string, name: string): string | null {
-  const match = tag.match(new RegExp(`\\b${name}\\s*=\\s*(['"])([\\s\\S]*?)\\1`, 'i'));
-  if (!match) {
+function canonicalHref(attrs: Record<string, string>): string | null {
+  if (!attrs.rel?.toLowerCase().split(/\s+/).includes('canonical')) {
     return null;
   }
 
-  const value = decodeHtmlEntities(match[2].trim());
-  return value || null;
+  const href = decodeReferences(attrs.href ?? '', 'literal').trim();
+  // A control character would add lines to the preamble, and no real URL has one.
+  // eslint-disable-next-line no-control-regex
+  return href && !/[\u0000-\u001f\u007f]/.test(href) ? href : null;
 }
 
-function extractHeadValue(
-  html: string,
-  pattern: RegExp,
-  groupIndex = 1
-): string | null {
-  const match = html.match(pattern);
-  if (!match) {
-    return null;
+function renderContent(html: string, outline: PageOutline): string {
+  for (const root of [outline.main, outline.article]) {
+    if (root && root.end > root.start) {
+      return renderMarkdown(html, root, false, outline.facts);
+    }
   }
 
-  const value = decodeHtmlEntities(match[groupIndex].trim());
-  return value || null;
-}
-
-function extractContentHtml(html: string): string {
-  const main = extractTagInnerHtml(html, 'main');
-  if (main) {
-    return cleanContentHtml(main);
-  }
-
-  const article = extractTagInnerHtml(html, 'article');
-  if (article) {
-    return cleanContentHtml(article);
-  }
-
-  const body = extractTagInnerHtml(html, 'body');
+  const { body } = outline;
   if (!body) {
     return '';
   }
 
-  const cleanedBody = cleanContentHtml(body, true);
-  if (hasMeaningfulText(cleanedBody)) {
-    return cleanedBody;
+  const content = renderMarkdown(html, body, true, outline.facts);
+  if (hasMeaningfulText(content)) {
+    return content;
   }
 
-  const noscriptMatches = Array.from(body.matchAll(NOSCRIPT_RE));
-  const noscriptFallback = noscriptMatches
-    .map((match) => cleanContentHtml(match[1]))
-    .find((fragment) => hasMeaningfulText(fragment));
-
-  return noscriptFallback ?? cleanedBody;
-}
-
-function cleanContentHtml(html: string, stripSiteLayout = false): string {
-  let cleaned = html.replace(TAGS_TO_REMOVE_RE, '');
-
-  if (stripSiteLayout) {
-    cleaned = cleaned.replace(LAYOUT_TAGS_RE, '');
-  }
-
-  cleaned = cleaned.trim();
-
-  for (const pattern of UI_CHROME_RE) {
-    cleaned = cleaned.replace(pattern, '');
-  }
-
-  return cleaned.trim();
-}
-
-function hasMeaningfulText(html: string): boolean {
-  const text = stripTags(html).replace(/\s+/g, ' ').trim();
-  return text.length >= 40;
-}
-
-function extractTagInnerHtml(html: string, tagName: string): string | null {
-  const match = html.match(
-    new RegExp(`<${tagName}\\b[^>]*>([\\s\\S]*?)<\\/${tagName}>`, 'i')
-  );
-
-  return match ? match[1] : null;
-}
-
-function htmlFragmentToMarkdown(html: string): string {
-  if (!html) {
-    return '';
-  }
-
-  // Protect literal examples of the placeholders used during conversion.
-  const source = html.replaceAll('@@AGENTMARKUP_', '@@AGENTMARKUP_LITERAL_');
-  const preBlocks: string[] = [];
-  let working = source.replace(PRE_BLOCK_RE, (_match, inner) => {
-    const code = renderCodeBlock(inner);
-    if (!code) return '';
-    const token = `@@AGENTMARKUP_PRE_${preBlocks.length}@@`;
-    preBlocks.push(code);
-    return `\n\n${token}\n\n`;
-  });
-
-  const tables: string[] = [];
-  working = extractTables(working)
-    .map((part) => (typeof part === 'string' ? part : renderTable(part, tables, preBlocks)))
-    .join('');
-
-  working = working
-    .replace(/<(section|article|main|div|figure|header|nav|aside|footer)\b[^>]*>/gi, '\n\n')
-    .replace(/<\/(section|article|main|div|figure|header|nav|aside|footer)>/gi, '\n\n')
-    .replace(/<(h[1-6])\b[^>]*>([\s\S]*?)<\/\1>/gi, (_match, tag, inner) => {
-      const level = Number(tag.slice(1));
-      return `\n\n${'#'.repeat(level)} ${renderInline(inner)}\n\n`;
-    })
-    .replace(/<blockquote\b[^>]*>([\s\S]*?)<\/blockquote>/gi, (_match, inner) => {
-      const content = renderInline(inner)
-        .split('\n')
-        .map((line) => line.trim())
-        .filter(Boolean)
-        .map((line) => `> ${line}`)
-        .join('\n');
-      return content ? `\n\n${content}\n\n` : '\n\n';
-    })
-    .replace(/<li\b[^>]*>([\s\S]*?)<\/li>/gi, (_match, inner) => {
-      const content = renderInline(inner);
-      return content ? `- ${content}\n` : '';
-    })
-    .replace(/<(ul|ol)\b[^>]*>([\s\S]*?)<\/\1>/gi, (_match, _tag, inner) => {
-      return `\n${inner}\n`;
-    })
-    .replace(/<p\b[^>]*>([\s\S]*?)<\/p>/gi, (_match, inner) => {
-      const content = renderInline(inner);
-      return content ? `\n\n${content}\n\n` : '\n\n';
-    })
-    .replace(/<br\s*\/?>/gi, '\n')
-    .replace(/<hr\s*\/?>/gi, '\n\n---\n\n')
-    .replace(/<a\b[^>]*href=(['"])([\s\S]*?)\1[^>]*>([\s\S]*?)<\/a>/gi, (_m, _q, href, inner) => {
-      const label = renderInline(inner)
-        .replace(/^\s*#{1,6}\s+/gm, '')
-        .replace(/\*\*/g, '')
-        .replace(/\s+/g, ' ')
-        .trim();
-      const normalizedHref = decodeHtmlEntities(href.trim());
-      return label && normalizedHref ? `\n\n[${label}](${normalizedHref})\n\n` : label;
-    });
-
-  working = stripResidualTagsPreservingMarkdown(working);
-
-  // Restore tables and code after prose whitespace normalization. Replacement callbacks
-  // keep dollar sequences such as $& and $$ literal in the source.
-  return working
-    .replace(
-      /^((?:> )*)(?:- )?@@AGENTMARKUP_TABLE_(\d+)@@$/gm,
-      (token, quote: string, index) =>
-        tables[Number(index)]?.replace(/^/gm, quote) ?? token
-    )
-    .replace(
-      /@@AGENTMARKUP_TABLE_(\d+)@@/g,
-      (token, index) => (tables[Number(index)] ? `\n\n${tables[Number(index)]}\n\n` : token)
-    )
-    .replace(/@@AGENTMARKUP_PRE_(\d+)@@/g, (token, index) => preBlocks[index] ?? token)
-    .replaceAll('@@AGENTMARKUP_LITERAL_', '@@AGENTMARKUP_');
-}
-
-// One pass over the table tags. Text outside tables is returned unchanged.
-function extractTables(html: string): TableContent {
-  const tokens = new RegExp(TABLE_TOKEN_SOURCE, 'gi');
-  const root: TableContent = [];
-  const stack: Array<{
-    node: TableNode;
-    section: TableRow['section'];
-    row: TableRow | null;
-    target: TableContent;
-  }> = [];
-  let ignoredDepth = 0;
-  let last = 0;
-
-  const append = (part: string | TableNode) => {
-    (stack[stack.length - 1]?.target ?? root).push(part);
-  };
-
-  for (const match of html.matchAll(tokens)) {
-    const [raw] = match;
-    const groups = match.groups ?? {};
-    const name = groups.name ?? groups.looseName;
-    const slash = groups.slash ?? groups.looseSlash;
-    const attributes = groups.attributes ?? groups.looseAttributes;
-    append(html.slice(last, match.index));
-    last = match.index + raw.length;
-
-    if (!name) continue;
-
-    const tag = name.toLowerCase();
-    const closing = slash === '/';
-    const frame = stack[stack.length - 1];
-
-    if (tag === 'table') {
-      if (!closing) {
-        if (stack.length >= MAX_TABLE_DEPTH) {
-          ignoredDepth += 1;
-          append(' ');
-          continue;
-        }
-        const node: TableNode = { caption: [], stray: [], rows: [] };
-        append(node);
-        stack.push({ node, section: 'tbody', row: null, target: node.stray });
-      } else if (ignoredDepth > 0) {
-        ignoredDepth -= 1;
-        append(' ');
-      } else if (frame) {
-        stack.pop();
-      } else {
-        append(raw);
-      }
-      continue;
-    }
-
-    if (!frame) {
-      append(raw);
-    } else if (ignoredDepth > 0) {
-      append(' ');
-    } else if (tag === 'caption') {
-      frame.target = closing ? frame.node.stray : frame.node.caption;
-    } else if (tag === 'td' || tag === 'th') {
-      if (closing) {
-        frame.target = frame.node.stray;
-        continue;
-      }
-      if (!frame.row) {
-        frame.row = { section: frame.section, cells: [] };
-        frame.node.rows.push(frame.row);
-      }
-      const span = Number(/\bcolspan\s*=\s*['"]?\s*(\d+)/i.exec(attributes)?.[1] ?? 1);
-      const cell: TableCell = {
-        content: [],
-        span: Math.min(Math.max(span, 1), MAX_TABLE_COLUMNS),
-      };
-      frame.row.cells.push(cell);
-      frame.target = cell.content;
-    } else {
-      // A row or section boundary also ends any unclosed cell or row.
-      frame.row = null;
-      frame.target = frame.node.stray;
-      if (tag === 'tr') {
-        if (!closing) {
-          frame.row = { section: frame.section, cells: [] };
-          frame.node.rows.push(frame.row);
-        }
-      } else {
-        frame.section = closing ? 'tbody' : (tag as TableRow['section']);
+  for (const { start, end } of outline.noscripts) {
+    if (start >= body.start && start < body.end) {
+      const fallback = renderMarkdown(html, { start, end: Math.min(end, body.end) }, false, outline.facts);
+      if (hasMeaningfulText(fallback)) {
+        return fallback;
       }
     }
   }
 
-  append(html.slice(last));
-  return root;
+  return content;
 }
 
-function flattenTableContent(content: TableContent): string {
-  return content
-    .map((part) => {
-      if (typeof part === 'string') return part;
-      const cells = part.rows.flatMap((row) => row.cells.map((cell) => cell.content));
-      return ` ${[part.stray, part.caption, ...cells].map(flattenTableContent).join(' ')} `;
-    })
-    .join('');
-}
-
-function renderTableCell(content: TableContent, preBlocks: string[]): string {
-  // A fenced block cannot live in a table row, so it becomes inline code.
-  const html = flattenTableContent(content).replace(
-    /@@AGENTMARKUP_PRE_(\d+)@@/g,
-    (token, index) => {
-      const code = preBlocks[Number(index)]?.split('\n').slice(1, -1).join(' ');
-      if (!code) return token;
-      const escaped = code.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-      return ` <code>${escaped}</code> `;
-    }
-  );
-
-  return renderInline(html).replace(/\s+/g, ' ').trim();
-}
-
-function renderTable(table: TableNode, tables: string[], preBlocks: string[]): string {
-  const stray = flattenTableContent(table.stray);
-  const before = stripTags(stray).trim() ? `\n\n${stray}\n\n` : '';
-  const captionText = renderTableCell(table.caption, preBlocks);
-  const rows = table.rows.filter((row) => row.cells.length > 0);
-  const store = (block: string) => {
-    tables.push(block);
-    return `\n\n@@AGENTMARKUP_TABLE_${tables.length - 1}@@\n\n`;
-  };
-  const caption = captionText ? store(captionText) : '';
-
-  // A single cell is page layout: keep its content as ordinary blocks.
-  if (rows.length === 1 && rows[0].cells.length === 1) {
-    const content = rows[0].cells[0].content
-      .map((part) => (typeof part === 'string' ? part : renderTable(part, tables, preBlocks)))
-      .join('');
-    return `${before}${caption}\n\n${content}\n\n`;
-  }
-
-  const rank = { thead: 0, tbody: 1, tfoot: 2 };
-  const rendered = rows
-    .sort((a, b) => rank[a.section] - rank[b.section])
-    .map((row) => {
-      const cells: string[] = [];
-      for (const cell of row.cells) {
-        cells.push(renderTableCell(cell.content, preBlocks).replace(/\|/g, '\\|'));
-        for (let i = 1; i < cell.span; i += 1) cells.push('');
-      }
-      return cells;
-    });
-
-  if (!rendered.some((cells) => cells.some(Boolean))) {
-    return `${before}${caption}`;
-  }
-
-  const width = Math.min(
-    rendered.reduce((max, cells) => Math.max(max, cells.length), 0),
-    MAX_TABLE_COLUMNS
-  );
-  const lines = rendered.map((cells) => {
-    while (cells.length < width) cells.push('');
-    // Cells past the column cap are merged into the last column, not dropped.
-    if (cells.length > width) {
-      cells.push(cells.splice(width - 1).filter(Boolean).join(' '));
-    }
-    return `| ${cells.join(' | ')} |`;
-  });
-  lines.splice(1, 0, `|${' --- |'.repeat(width)}`);
-
-  return `${before}${caption}${store(lines.join('\n'))}`;
-}
-
-function renderInline(html: string): string {
-  const inlineCodeTokens: string[] = [];
-  let working = html.replace(/<code\b[^>]*>([\s\S]*?)<\/code>/gi, (_m, inner) => {
-    const token = `@@AGENTMARKUP_CODE_${inlineCodeTokens.length}@@`;
-    const code = decodeHtmlEntities(stripTags(inner)).trim();
-    inlineCodeTokens.push(code ? `\`${code}\`` : '');
-    return token;
-  });
-
-  working = working
-    .replace(/<a\b[^>]*href=(['"])([\s\S]*?)\1[^>]*>([\s\S]*?)<\/a>/gi, (_m, _q, href, inner) => {
-      const label = stripTags(inner).replace(/\s+/g, ' ').trim();
-      const normalizedHref = decodeHtmlEntities(href.trim());
-      return label && normalizedHref ? `[${label}](${normalizedHref})` : label;
-    })
-    .replace(/<(strong|b)\b[^>]*>([\s\S]*?)<\/\1>/gi, (_m, _tag, inner) => {
-      const label = stripTags(inner).replace(/\s+/g, ' ').trim();
-      return label ? `**${label}**` : '';
-    })
-    .replace(/<(em|i)\b[^>]*>([\s\S]*?)<\/\1>/gi, (_m, _tag, inner) => {
-      const label = stripTags(inner).replace(/\s+/g, ' ').trim();
-      return label ? `*${label}*` : '';
-    })
-    .replace(/<br\s*\/?>/gi, '\n')
-    .replace(/<\/?(span|small|sup|sub)\b[^>]*>/gi, ' ')
-    .replace(/<[^>]+>/g, ' ');
-
-  working = decodeHtmlEntities(working);
-
-  return normalizeInlineText(working).replace(
-    /@@AGENTMARKUP_CODE_(\d+)@@/g,
-    (token, index) => inlineCodeTokens[index] ?? token
-  );
-}
-
-function stripResidualTagsPreservingMarkdown(markdownishHtml: string): string {
-  const preservedBlocks: string[] = [];
-  let working = markdownishHtml
-    .replace(/```[\s\S]*?```/g, (match) => {
-      const token = `@@AGENTMARKUP_BLOCK_${preservedBlocks.length}@@`;
-      preservedBlocks.push(match);
-      return token;
-    })
-    .replace(/`[^`\n]+`/g, (match) => {
-      const token = `@@AGENTMARKUP_BLOCK_${preservedBlocks.length}@@`;
-      preservedBlocks.push(match);
-      return token;
-    });
-
-  working = decodeHtmlEntities(
-    working
-      .replace(/<\/?(span|small|sup|sub)\b[^>]*>/gi, ' ')
-      .replace(/<[^>]+>/g, ' ')
-  );
-
-  return normalizeMarkdown(working).replace(
-    /@@AGENTMARKUP_BLOCK_(\d+)@@/g,
-    (token, index) => preservedBlocks[index] ?? token
-  );
-}
-
-function normalizeMarkdown(markdown: string): string {
-  return markdown
-    .replace(/\r/g, '')
-    .replace(/[ \t]+\n/g, '\n')
-    .replace(/\n{3,}/g, '\n\n')
-    .replace(/\n[ \t]+-/g, '\n-')
-    .replace(/[ \t]{2,}/g, ' ')
-    .trim();
-}
-
-function normalizeInlineText(value: string): string {
-  return value
-    .replace(/\r/g, '')
-    .split('\n')
-    .map((line) =>
-      line
-        .replace(/[ \t]{2,}/g, ' ')
-        .replace(/\s+([,.;:!?])/g, '$1')
-        .trim()
-    )
-    .join('\n')
-    .trim();
+function hasMeaningfulText(markdown: string): boolean {
+  return markdown.replace(/\s+/g, ' ').trim().length >= MIN_BODY_TEXT;
 }
 
 function stripDuplicateTitle(markdown: string, title: string | null): string {
@@ -579,69 +294,11 @@ function stripDuplicateTitle(markdown: string, title: string | null): string {
 
   // Only strip the body's first heading when it is exactly `# <title>`. Matching a
   // prefix would wrongly delete `# Introduction` when the title is merely `Intro`.
-  const duplicateHeading = `# ${title}`.trim().toLowerCase();
-  const firstLine = (markdown.split('\n', 1)[0] ?? '').trim().toLowerCase();
-  if (firstLine !== duplicateHeading) {
+  const lineEnd = markdown.indexOf('\n');
+  const firstLine = lineEnd === -1 ? markdown : markdown.slice(0, lineEnd);
+  if (firstLine.trim().toLowerCase() !== title.toLowerCase()) {
     return markdown;
   }
 
-  return markdown
-    .split('\n')
-    .slice(1)
-    .join('\n')
-    .trim();
-}
-
-function stripTags(html: string): string {
-  return html.replace(/<[^>]+>/g, '');
-}
-
-function decodeHtmlEntities(value: string): string {
-  return value.replace(/&(#x?[0-9a-f]+|[a-z]+);/gi, (_match, entity) => {
-    const normalized = entity.toLowerCase();
-
-    if (normalized.startsWith('#x')) {
-      return decodeNumericEntity(entity, normalized.slice(2), 16);
-    }
-
-    if (normalized.startsWith('#')) {
-      return decodeNumericEntity(entity, normalized.slice(1), 10);
-    }
-
-    return ENTITY_MAP[normalized] ?? `&${entity};`;
-  });
-}
-
-function decodeNumericEntity(
-  originalEntity: string,
-  value: string,
-  radix: 10 | 16
-): string {
-  const codePoint = Number.parseInt(value, radix);
-  if (
-    !Number.isInteger(codePoint) ||
-    codePoint < 0 ||
-    codePoint > 0x10ffff ||
-    (codePoint >= 0xd800 && codePoint <= 0xdfff)
-  ) {
-    return `&${originalEntity};`;
-  }
-
-  return String.fromCodePoint(codePoint);
-}
-
-function renderCodeBlock(innerHtml: string): string {
-  const language = innerHtml.match(/\b(?:language|lang)-([a-z0-9#+-]+)/i)?.[1];
-  const code = decodeHtmlEntities(stripTags(innerHtml.replace(/<br\s*\/?>/gi, '\n')))
-    .replace(/\r\n?/g, '\n')
-    .trimEnd();
-  if (!code) return '';
-
-  // Markdown examples can themselves contain fenced blocks.
-  let length = 3;
-  for (const [run] of code.matchAll(/`{3,}/g)) {
-    length = Math.max(length, run.length + 1);
-  }
-  const fence = '`'.repeat(length);
-  return [fence + (language?.toLowerCase() ?? ''), code, fence].join('\n');
+  return lineEnd === -1 ? '' : markdown.slice(lineEnd + 1).trim();
 }
