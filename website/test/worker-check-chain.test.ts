@@ -1,6 +1,5 @@
 // @vitest-environment node
 import { createHash } from 'node:crypto'
-import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
@@ -15,18 +14,18 @@ import {
   scoreChecks,
   type SiteEvidence,
 } from '@agentmarkup/core/score'
+import {
+  apiRequest,
+  installSite,
+  loadWorker,
+  nextClientIp,
+  storingD1,
+  WORKER_SOURCE,
+  workerConstant,
+} from './helpers/worker-harness'
 
 // @ts-expect-error - the deployed Pages worker is plain JS with no type declarations
 import worker from '../public/_worker.js'
-
-const WORKER_SOURCE = readFileSync(new URL('../public/_worker.js', import.meta.url), 'utf8')
-
-/** A top-level `const NAME = [...];` literal of the worker, evaluated in an empty context. */
-function workerConstant(name: string): unknown {
-  const match = WORKER_SOURCE.match(new RegExp(`^const ${name} = (\\[[\\s\\S]*?\\]);$`, 'm'))
-  if (!match) throw new Error(`no top-level array const ${name} in public/_worker.js`)
-  return runInNewContext(`(${match[1]})`)
-}
 
 /** A top-level `const NAME = ...;` or `function name(...) {...}` of the worker, as source text. */
 function workerDeclaration(name: string): string {
@@ -317,7 +316,7 @@ function callFor(calls: Call[], path: string) {
 /** Runs one check, advancing the fake clock in 1 s steps until it settles. */
 async function runCheck(env: Record<string, unknown> = {}) {
   let settled = false
-  const pending = worker.fetch(new Request(CHECK_URL), env) as Promise<Response>
+  const pending = worker.fetch(apiRequest(CHECK_URL, { ip: nextClientIp() }), env) as Promise<Response>
   void pending.then(
     () => {
       settled = true
@@ -331,32 +330,6 @@ async function runCheck(env: Record<string, unknown> = {}) {
   }
   const response = await pending
   return { response, payload: (await response.json()) as CheckPayload }
-}
-
-interface Prepared {
-  bind: (...values: unknown[]) => Prepared
-  first: () => Promise<null>
-  run: () => Promise<{ success: boolean }>
-  all: () => Promise<{ results: never[] }>
-}
-
-/** A D1 stand-in that records every prepared statement and finds nothing. */
-function fakeD1() {
-  const statements: string[] = []
-  const prepared: Prepared = {
-    bind: () => prepared,
-    first: async () => null,
-    run: async () => ({ success: true }),
-    all: async () => ({ results: [] }),
-  }
-  return {
-    statements,
-    prepare: (sql: string) => {
-      statements.push(sql.replace(/\s+/g, ' ').trim())
-      return prepared
-    },
-    batch: async (list: unknown[]) => list.map(() => ({ success: true })),
-  }
 }
 
 /**
@@ -522,7 +495,7 @@ describe('worker check chain', () => {
       installFetch(routes)
 
       const started = performance.now()
-      const response = (await worker.fetch(new Request(CHECK_URL), {})) as Response
+      const response = (await worker.fetch(apiRequest(CHECK_URL, { ip: nextClientIp() }), {})) as Response
       const elapsed = performance.now() - started
       const payload = (await response.json()) as CheckPayload
 
@@ -544,7 +517,7 @@ describe('worker check chain', () => {
     const { calls } = installFetch(routes)
 
     const started = performance.now()
-    const response = (await worker.fetch(new Request(CHECK_URL), {})) as Response
+    const response = (await worker.fetch(apiRequest(CHECK_URL, { ip: nextClientIp() }), {})) as Response
     const elapsed = performance.now() - started
     const payload = (await response.json()) as CheckPayload
 
@@ -578,7 +551,7 @@ describe('worker check chain', () => {
     const routes = healthySite()
     routes['/sitemap_index.xml'] = () => ({ status: 0, never: true })
     installFetch(routes)
-    const db = fakeD1()
+    const db = storingD1()
 
     const { response, payload } = await runCheck({ CHECKS_DB: db })
 
@@ -604,7 +577,7 @@ describe('worker check chain', () => {
 
   it('caches a complete run, so the partial-run skip is a real difference', async () => {
     installFetch(healthySite())
-    const db = fakeD1()
+    const db = storingD1()
 
     const { payload } = await runCheck({ CHECKS_DB: db })
 
@@ -835,7 +808,7 @@ describe('worker check chain', () => {
       headers: { 'cf-mitigated': 'challenge' },
     })
     installFetch(routes)
-    const db = fakeD1()
+    const db = storingD1()
 
     const { payload } = await runCheck({ CHECKS_DB: db })
 
@@ -865,7 +838,7 @@ describe('worker check chain', () => {
       headers: { 'content-type': 'text/html', 'cf-mitigated': 'challenge' },
     })
     installFetch(routes)
-    const db = fakeD1()
+    const db = storingD1()
 
     const { payload } = await runCheck({ CHECKS_DB: db })
 
@@ -905,7 +878,7 @@ describe('worker check chain', () => {
     routes['/sitemap_index.xml'] = () => ({ status: 511, body: '<html><body>Network Authentication Required</body></html>' })
     routes[PROBE_PATH] = () => ({ status: 511, body: AWS_CAPTCHA_PAGE, headers: { 'content-type': 'text/html' } })
     installFetch(routes)
-    const db = fakeD1()
+    const db = storingD1()
 
     const { payload } = await runCheck({ CHECKS_DB: db })
 
@@ -935,7 +908,7 @@ describe('worker check chain', () => {
     const routes = healthySite()
     routes['/'] = () => ({ status: 511, body: AWS_CAPTCHA_PAGE, headers: { 'content-type': 'text/html' } })
     installFetch(routes)
-    const db = fakeD1()
+    const db = storingD1()
 
     const { payload } = await runCheck({ CHECKS_DB: db })
 
@@ -956,7 +929,7 @@ describe('worker check chain', () => {
     const routes = healthySite()
     routes['/'] = () => ({ status: 202, body: '', headers: { 'x-amzn-waf-action': 'challenge' } })
     installFetch(routes)
-    const db = fakeD1()
+    const db = storingD1()
 
     const { payload } = await runCheck({ CHECKS_DB: db })
 
@@ -977,7 +950,7 @@ describe('worker check chain', () => {
     const routes = healthySite()
     routes['/llms.txt'] = () => ({ status: 202, body: '', headers: { 'x-amzn-waf-action': 'challenge' } })
     installFetch(routes)
-    const db = fakeD1()
+    const db = storingD1()
 
     const { payload } = await runCheck({ CHECKS_DB: db })
 
@@ -997,7 +970,7 @@ describe('worker check chain', () => {
     routes['/llms.txt'] = awsChallenge('<html><body>Verifying that you are human</body></html>')
     routes[PROBE_PATH] = awsChallenge('')
     installFetch(routes)
-    const db = fakeD1()
+    const db = storingD1()
 
     const { payload } = await runCheck({ CHECKS_DB: db })
 
@@ -1045,7 +1018,7 @@ describe('worker check chain', () => {
 
   it('C18: d1Statements counts the cache write, in the live response and in the cached copy', async () => {
     installFetch(healthySite())
-    const db = fakeD1()
+    const db = storingD1()
     const cachedValues: string[] = []
     const prepare = db.prepare
     db.prepare = (sql: string) => {
@@ -1055,7 +1028,7 @@ describe('worker check chain', () => {
         ...statement,
         bind: (...values: unknown[]) => {
           cachedValues.push(...values.filter((value): value is string => typeof value === 'string' && value.startsWith('{')))
-          return statement
+          return statement.bind(...values)
         },
       }
     }
@@ -1165,11 +1138,11 @@ describe('worker check chain', () => {
     })
 
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
-    const db = fakeD1()
+    const db = storingD1()
     db.prepare = () => {
       throw new Error('D1_ERROR: database is locked')
     }
-    const broken = await worker.fetch(new Request(CHECK_URL), { CHECKS_DB: db })
+    const broken = await worker.fetch(apiRequest(CHECK_URL, { ip: nextClientIp() }), { CHECKS_DB: db })
     expect(broken.status).toBe(500)
     expect(broken.headers.get('content-type')).toContain('application/json')
     const body = (await broken.json()) as { error: string; code: string }
@@ -1183,17 +1156,150 @@ describe('worker check chain', () => {
     // Make a cleanup due regardless of what earlier tests in this file did.
     await vi.advanceTimersByTimeAsync(FIVE_MINUTES_MS + 1)
 
-    const first = fakeD1()
+    const first = storingD1()
     await runCheck({ CHECKS_DB: first })
     expect(first.statements.filter(isRetentionDelete)).toHaveLength(3)
 
-    const second = fakeD1()
+    const second = storingD1()
     await runCheck({ CHECKS_DB: second })
     expect(second.statements.filter(isRetentionDelete)).toHaveLength(0)
 
     await vi.advanceTimersByTimeAsync(FIVE_MINUTES_MS)
-    const third = fakeD1()
+    const third = storingD1()
     await runCheck({ CHECKS_DB: third })
     expect(third.statements.filter(isRetentionDelete)).toHaveLength(3)
+  })
+})
+
+describe('SEC-01: the submitted URL stays with its caller', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  it('SEC-01: a second caller never receives the first caller\'s submitted URL, and D1 never stores it', async () => {
+    const freshWorker = await loadWorker()
+    const db = storingD1()
+    installSite()
+    const inputs = [
+      'https://example.com/?token=SECRET_Q',
+      'https://example.com/reset/SECRET_P#SECRET_F',
+      '  EXAMPLE.com/SECRET_WS?x=1  ',
+    ]
+    const requests = [
+      apiRequest('/api/check', { ip: '198.51.100.1', body: { url: inputs[0] } }),
+      apiRequest('/api/check', { ip: '198.51.100.2', body: new URLSearchParams({ url: inputs[1] }) }),
+      apiRequest(`/api/check?${new URLSearchParams({ url: inputs[2] })}`, { ip: '198.51.100.3' }),
+    ]
+
+    const seen: Array<{ status: number; hit: boolean; normalizedFrom: string | null }> = []
+    for (const request of requests) {
+      const response = await freshWorker.fetch(request, { CHECKS_DB: db })
+      const body = (await response.json()) as CheckPayload & { normalizedFrom: string | null }
+      seen.push({ status: response.status, hit: body.cache.hit, normalizedFrom: body.normalizedFrom })
+    }
+    const other = await freshWorker.fetch(
+      apiRequest('/api/check?url=example.com', { ip: '203.0.113.2' }),
+      { CHECKS_DB: db }
+    )
+    const otherText = await other.text()
+    const otherBody = JSON.parse(otherText) as CheckPayload & { normalizedFrom: string | null }
+
+    // Soft: one run shows every place the input reaches.
+    expect.soft(otherText).not.toMatch(/SECRET/)
+    expect.soft(db.dump()).not.toMatch(/SECRET/)
+    expect(otherBody.cache.hit).toBe(true)
+    expect(otherBody.normalizedFrom).toBe('example.com')
+    // Each caller still gets their own input back, from a live run and from the cache.
+    expect(seen).toEqual([
+      { status: 200, hit: false, normalizedFrom: inputs[0] },
+      { status: 200, hit: true, normalizedFrom: inputs[1] },
+      { status: 200, hit: true, normalizedFrom: inputs[2].trim() },
+    ])
+    expect(db.rows('checker_checks').map((row) => row.requested_input)).toEqual(['https://example.com/'])
+  })
+
+  it('SEC-01: a cache row written before the fix is served without its stored normalizedFrom', async () => {
+    const freshWorker = await loadWorker()
+    const db = storingD1()
+    const calls = installSite()
+    db.raw
+      .prepare('INSERT INTO checker_cache (normalized_url, response_json, cached_at, expires_at) VALUES (?, ?, ?, ?)')
+      .run(
+        'https://example.com/',
+        JSON.stringify({
+          targetUrl: 'https://example.com/',
+          normalizedFrom: 'https://example.com/?token=SECRET_OLD',
+          cache: { hit: false },
+        }),
+        new Date().toISOString(),
+        new Date(Date.now() + 60_000).toISOString()
+      )
+
+    const response = await freshWorker.fetch(
+      apiRequest('/api/check?url=https%3A%2F%2Fexample.com%2F', { ip: '203.0.113.2' }),
+      { CHECKS_DB: db }
+    )
+    const text = await response.text()
+
+    expect(response.status).toBe(200)
+    expect(calls).toEqual([])
+    expect(text).not.toMatch(/SECRET/)
+    expect((JSON.parse(text) as { normalizedFrom: string | null }).normalizedFrom).toBeNull()
+  })
+
+  it('SEC-01: readCachedResponse itself drops a stored normalizedFrom', async () => {
+    // Both handlers set the field again, so only a direct call shows this second lock.
+    const readCachedResponse = runInNewContext(
+      `${WORKER_SOURCE.replace(/^export default /m, 'const worker = ')}\n;readCachedResponse`,
+      { URL, TextEncoder, TextDecoder, console }
+    ) as (env: unknown, key: string, protection: unknown, budget: unknown) => Promise<Record<string, unknown> | null>
+    const db = storingD1()
+    db.raw
+      .prepare('INSERT INTO checker_cache (normalized_url, response_json, cached_at, expires_at) VALUES (?, ?, ?, ?)')
+      .run(
+        'https://example.com/',
+        JSON.stringify({ targetUrl: 'https://example.com/', normalizedFrom: 'https://example.com/?token=SECRET_OLD' }),
+        new Date().toISOString(),
+        new Date(Date.now() + 60_000).toISOString()
+      )
+
+    const cached = await readCachedResponse({ CHECKS_DB: db }, 'https://example.com/', {}, { d1: 0 })
+
+    expect(cached).toMatchObject({ targetUrl: 'https://example.com/', cache: { hit: true } })
+    expect(cached).not.toHaveProperty('normalizedFrom')
+  })
+
+  it('SEC-01: a check that redirects to another host stores the submitted root and caches no input under either key', async () => {
+    const freshWorker = await loadWorker()
+    const db = storingD1()
+    installSite((url) =>
+      url.hostname === 'example.com' && url.pathname === '/'
+        ? new Response(null, { status: 301, headers: { location: 'https://www.example.com/' } })
+        : undefined
+    )
+
+    const response = await freshWorker.fetch(
+      apiRequest('/api/check', { ip: '198.51.100.1', body: { url: 'http://example.com/a/SECRET?b' } }),
+      { CHECKS_DB: db }
+    )
+    const body = (await response.json()) as { targetUrl: string; normalizedFrom: string | null }
+
+    expect(body).toMatchObject({
+      targetUrl: 'https://www.example.com/',
+      normalizedFrom: 'http://example.com/a/SECRET?b',
+    })
+    const cacheRows = db.rows('checker_cache')
+    expect(cacheRows.map((row) => row.normalized_url).sort()).toEqual([
+      'http://example.com/',
+      'https://www.example.com/',
+    ])
+    for (const row of cacheRows) {
+      expect.soft(row.response_json).not.toMatch(/SECRET/)
+      expect.soft(JSON.parse(String(row.response_json))).not.toHaveProperty('normalizedFrom')
+    }
+    expect(db.rows('checker_checks')).toMatchObject([
+      { requested_input: 'http://example.com/', normalized_url: 'https://www.example.com/' },
+    ])
   })
 })

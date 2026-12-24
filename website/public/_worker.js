@@ -289,7 +289,14 @@ async function handleCheckRequest(request, url, env, checkStartTime) {
       budget
     );
     if (cachedResponse) {
-      return json(cachedResponse, 200, rateLimitHeaders(protection.metadata));
+      return json(
+        {
+          ...cachedResponse,
+          normalizedFrom: getNormalizedFrom(input, cachedResponse.targetUrl),
+        },
+        200,
+        rateLimitHeaders(protection.metadata)
+      );
     }
 
     const evidence = await fetchCheckEvidence(normalized, checkStartTime, budget);
@@ -299,7 +306,7 @@ async function handleCheckRequest(request, url, env, checkStartTime) {
     const storage = await persistCheckedUrl(
       env,
       {
-        input,
+        requestedRoot: normalized,
         normalized: targetUrl,
         origin: new URL(targetUrl).origin,
         checkedAt,
@@ -324,7 +331,7 @@ async function handleCheckRequest(request, url, env, checkStartTime) {
       targetUrl,
       origin: new URL(targetUrl).origin,
       fetchedAt: checkedAt,
-      normalizedFrom: input.trim() && input.trim() !== targetUrl ? input.trim() : null,
+      normalizedFrom: getNormalizedFrom(input, targetUrl),
       homepage: evidence.homepage,
       homepageMarkdown: evidence.homepageMarkdown,
       llmsTxt: evidence.llmsTxt,
@@ -345,11 +352,15 @@ async function handleCheckRequest(request, url, env, checkStartTime) {
       storage,
     };
 
+    // The cache is shared between callers, so the submitted input stays out of
+    // it. The copy is shallow: cacheCheckResponse updates the shared fetchSummary.
+    const cacheBody = { ...responseBody };
+    delete cacheBody.normalizedFrom;
     await cacheCheckResponse(
       env,
       normalized,
       targetUrl,
-      responseBody,
+      cacheBody,
       checkedAt,
       cacheExpiresAt,
       budget
@@ -1098,6 +1109,8 @@ async function readCachedResponse(env, normalized, protectionMetadata, budget) {
 
   try {
     const cached = JSON.parse(row.response_json);
+    // Another caller's input: rows written by an older worker still hold it.
+    delete cached.normalizedFrom;
     return {
       ...cached,
       cache: {
@@ -1224,7 +1237,8 @@ async function persistCheckedUrl(env, payload, budget) {
       `
     )
       .bind(
-        payload.input.trim(),
+        // The submitted site root, never the raw input: a path or query can hold a secret.
+        payload.requestedRoot,
         payload.normalized,
         payload.origin,
         payload.checkedAt,
