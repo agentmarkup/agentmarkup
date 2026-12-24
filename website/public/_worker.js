@@ -127,6 +127,10 @@ const FALLBACK_MAX_TRACKED_CLIENTS = 1000;
 // A bound but failing CHECKS_DB refuses checks; its schema batch is retried after this.
 const CHECKS_SCHEMA_RETRY_MS = 30 * 1000;
 const STORAGE_RETRY_AFTER_SECONDS = 60;
+// A check request carries a URL and a Turnstile token, nothing larger.
+const MAX_REQUEST_BODY_BYTES = 16 * 1024;
+const MAX_URL_INPUT_CHARS = 2048;
+const MAX_TURNSTILE_TOKEN_CHARS = 4096;
 // Names under these suffixes (and the bare suffix) belong to private networks.
 const BLOCKED_HOST_SUFFIXES = [
   'localhost',
@@ -201,6 +205,14 @@ class InvalidUrlError extends Error {
   constructor(message) {
     super(message);
     this.name = 'InvalidUrlError';
+  }
+}
+
+/** A request body over MAX_REQUEST_BODY_BYTES; both handlers answer it with 413. */
+class RequestTooLargeError extends Error {
+  constructor() {
+    super('Request body is too large.');
+    this.name = 'RequestTooLargeError';
   }
 }
 
@@ -401,6 +413,9 @@ async function handleCheckRequest(request, url, env, checkStartTime) {
     // hide behind "Enter a public URL".
     if (error instanceof InvalidUrlError) {
       return jsonError('invalid_request', error.message, 400);
+    }
+    if (error instanceof RequestTooLargeError) {
+      return jsonError('payload_too_large', error.message, 413);
     }
 
     console.error('checker request failed', error);
@@ -762,6 +777,9 @@ async function handleSecurityScanRequest(request, url, env, checkStartTime) {
     if (error instanceof InvalidUrlError) {
       return jsonError('invalid_request', error.message, 400);
     }
+    if (error instanceof RequestTooLargeError) {
+      return jsonError('payload_too_large', error.message, 413);
+    }
 
     console.error('security scan request failed', error);
     return jsonError(
@@ -822,39 +840,72 @@ function shouldFetchLegacySecurityTxt(resource) {
 
 async function readCheckRequest(request, url) {
   if (request.method === 'GET') {
-    return {
-      input: url.searchParams.get('url') ?? '',
-      turnstileToken: url.searchParams.get('turnstileToken') ?? '',
-    };
+    return checkedRequestInput(
+      url.searchParams.get('url') ?? '',
+      url.searchParams.get('turnstileToken') ?? ''
+    );
   }
 
-  const contentType = request.headers.get('content-type')?.toLowerCase() ?? '';
+  const rawContentType = request.headers.get('content-type') ?? '';
+  const contentType = rawContentType.toLowerCase();
 
   try {
     if (contentType.includes('application/json')) {
-      const body = await request.json();
-      return {
-        input: typeof body?.url === 'string' ? body.url : '',
-        turnstileToken:
-          typeof body?.turnstileToken === 'string' ? body.turnstileToken : '',
-      };
+      const body = JSON.parse(await readRequestText(request));
+      return checkedRequestInput(
+        typeof body?.url === 'string' ? body.url : '',
+        typeof body?.turnstileToken === 'string' ? body.turnstileToken : ''
+      );
     }
 
     if (
       contentType.includes('application/x-www-form-urlencoded') ||
       contentType.includes('multipart/form-data')
     ) {
-      const form = await request.formData();
-      return {
-        input: String(form.get('url') ?? ''),
-        turnstileToken: String(form.get('turnstileToken') ?? ''),
-      };
+      // The raw header is passed on: a multipart boundary is case-sensitive.
+      const form = await new Response(await readRequestText(request), {
+        headers: { 'content-type': rawContentType },
+      }).formData();
+      return checkedRequestInput(
+        String(form.get('url') ?? ''),
+        String(form.get('turnstileToken') ?? '')
+      );
     }
-  } catch {
+  } catch (error) {
+    if (error instanceof RequestTooLargeError || error instanceof InvalidUrlError) {
+      throw error;
+    }
     throw new InvalidUrlError('Enter a public http:// or https:// website URL.');
   }
 
   throw new InvalidUrlError('Enter a public http:// or https:// website URL.');
+}
+
+/** Reads the request body, stopping at the cap whatever content-length claims. */
+async function readRequestText(request) {
+  try {
+    return (await readBoundedBody(request, MAX_REQUEST_BODY_BYTES)).text;
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      error.message === 'Response exceeded the checker size limit.'
+    ) {
+      throw new RequestTooLargeError();
+    }
+    throw error;
+  }
+}
+
+function checkedRequestInput(input, turnstileToken) {
+  if (input.trim().length > MAX_URL_INPUT_CHARS) {
+    throw new InvalidUrlError(`The URL is longer than ${MAX_URL_INPUT_CHARS} characters.`);
+  }
+  if (turnstileToken.trim().length > MAX_TURNSTILE_TOKEN_CHARS) {
+    throw new InvalidUrlError(
+      `The verification token is longer than ${MAX_TURNSTILE_TOKEN_CHARS} characters.`
+    );
+  }
+  return { input, turnstileToken };
 }
 
 async function applyCheckerProtection(
