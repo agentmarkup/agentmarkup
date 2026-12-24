@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { createHash } from 'node:crypto'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   apiRequest,
@@ -462,5 +463,121 @@ describe('SEC-03: cross-site browser requests cannot spend the visitor quota', (
 
     expect({ status: response.status, pulled }).toEqual({ status: 403, pulled: 0 })
     expect(calls).toHaveLength(0)
+  })
+})
+
+describe('WRK-IPV6: an IPv6 client is limited by its /64', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  const sha256 = (value: string) => createHash('sha256').update(value).digest('hex')
+  const hashes = (db: ReturnType<typeof storingD1>) => eventRows(db).map((row) => row.ip_hash)
+
+  /** A new address per index, all inside 2001:db8:aaaa:bbbb::/64, in three spellings. */
+  const rotating = (i: number) => {
+    const host = (i + 1).toString(16)
+    return [
+      `2001:db8:aaaa:bbbb::${host}`,
+      `2001:DB8:AAAA:BBBB:0:0:${host}:1`,
+      `2001:0db8:aaaa:bbbb:${host.padStart(4, '0')}:0000:0000:0001`,
+    ][i % 3]
+  }
+
+  it('WRK-IPV6: addresses rotating inside one /64 share one rate-limit bucket', async () => {
+    installSite()
+    const worker = await loadWorker()
+    const db = storingD1()
+    const responses = await sequentially(13, (i) =>
+      check(worker, { CHECKS_DB: db }, rotating(i), `site${i}.example.com`)
+    )
+
+    expect(tally(responses)).toEqual({ 200: 10, 429: 3 })
+    expect(new Set(hashes(db)).size).toBe(1)
+
+    const neighbour = await check(worker, { CHECKS_DB: db }, '2001:db8:aaaa:bbbc::1', 'neighbour.example.com')
+    expect(neighbour.status).toBe(200)
+    expect(new Set(hashes(db)).size).toBe(2)
+  })
+
+  it('WRK-IPV6: compressed and full spellings of a prefix with zero groups share one bucket', async () => {
+    installSite()
+    const worker = await loadWorker()
+    const db = storingD1()
+    const spellings = ['2001:db8::1', '2001:db8:0:0::2', '2001:db8:0:0:3:4:5:6', '[2001:db8::7]', '2001:db8::8%eth0']
+    await sequentially(spellings.length, (i) =>
+      check(worker, { CHECKS_DB: db }, spellings[i], `site${i}.example.com`)
+    )
+
+    expect(hashes(db)).toHaveLength(spellings.length)
+    expect(new Set(hashes(db)).size).toBe(1)
+  })
+
+  it("WRK-IPV6: '::' directly before a dotted quad gives the /64 of the hex spelling", async () => {
+    installSite()
+    const worker = await loadWorker()
+    const db = storingD1()
+    const pairs = [
+      ['2a01:4f8:1:2::1.2.3.4', '2a01:4f8:1:2::102:304', '2a01:4f8:1:2::/64'],
+      ['::1.2.3.4', '::102:304', '0:0:0:0::/64'],
+      ['64:ff9b::1.2.3.4', '64:ff9b::102:304', '64:ff9b:0:0::/64'],
+    ]
+    const addresses = pairs.flatMap(([mixed, hex]) => [mixed, hex])
+    await sequentially(addresses.length, (i) =>
+      check(worker, { CHECKS_DB: db }, addresses[i], `site${i}.example.com`)
+    )
+
+    expect(hashes(db)).toEqual(pairs.flatMap(([, , key]) => [sha256(key), sha256(key)]))
+  })
+
+  it('WRK-IPV6: the Turnstile threshold cannot be avoided by rotating inside a /64', async () => {
+    installSite()
+    const worker = await loadWorker()
+    const env = turnstileEnv({ CHECKS_DB: storingD1() })
+    const responses = await sequentially(8, (i) => check(worker, env, rotating(i), `site${i}.example.com`))
+
+    expect(responses.map(({ status }) => status)).toEqual([200, 200, 200, 200, 200, 403, 403, 403])
+  })
+
+  it('WRK-IPV6: an IPv4 client keeps the hash it has today, and the mapped form shares it', async () => {
+    installSite()
+    const worker = await loadWorker()
+    const db = storingD1()
+    const addresses = ['198.51.100.7', '::ffff:198.51.100.7', '::FFFF:c633:6407']
+    await sequentially(addresses.length, (i) =>
+      check(worker, { CHECKS_DB: db }, addresses[i], `site${i}.example.com`)
+    )
+
+    expect(hashes(db)).toEqual(addresses.map(() => sha256('198.51.100.7')))
+  })
+
+  it('WRK-IPV6: a missing or unparseable client address falls into the single unknown bucket', async () => {
+    installSite()
+    const worker = await loadWorker()
+    const db = storingD1()
+    const addresses = ['', 'garbage', '1.2.3', 'zz::1']
+    await sequentially(addresses.length, (i) =>
+      check(worker, { CHECKS_DB: db }, addresses[i], `site${i}.example.com`)
+    )
+
+    expect(hashes(db)).toEqual(addresses.map(() => sha256('unknown')))
+  })
+
+  it('WRK-IPV6: Turnstile still receives the full client address', async () => {
+    const remoteIps: (string | null)[] = []
+    installSite((url, init) => {
+      if (url.hostname !== SITEVERIFY) return undefined
+      remoteIps.push(new URLSearchParams(String(init?.body)).get('remoteip'))
+      return Response.json({ success: true })
+    })
+    const worker = await loadWorker()
+    const env = turnstileEnv({ CHECKS_DB: storingD1(), CHECKER_TURNSTILE_THRESHOLD: '1' })
+    const responses = await sequentially(2, (i) =>
+      check(worker, env, '2001:db8:aaaa:bbbb::77', `site${i}.example.com`, 'good')
+    )
+
+    expect(tally(responses)).toEqual({ 200: 2 })
+    expect(remoteIps).toEqual(['2001:db8:aaaa:bbbb::77'])
   })
 })

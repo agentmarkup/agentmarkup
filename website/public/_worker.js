@@ -1500,8 +1500,31 @@ function readClientIp(request) {
   return 'unknown';
 }
 
+// One IPv6 subscriber holds at least a /64, so every address inside it counts as
+// one client. An address that does not parse shares the "unknown" bucket instead
+// of getting its own.
+function rateLimitKeyForIp(ipAddress) {
+  const value = String(ipAddress ?? '').trim().toLowerCase();
+  const ipv4 = parseIpv4(value);
+  if (ipv4) {
+    return ipv4.join('.');
+  }
+
+  const ipv6 = parseIpv6(value.replace(/^\[|\]$/g, '').replace(/%.*$/, ''));
+  if (!ipv6) {
+    return 'unknown';
+  }
+
+  // IPv4-mapped ::ffff:a.b.c.d is the IPv4 client.
+  if (ipv6.slice(0, 5).every((group) => group === 0) && ipv6[5] === 0xffff) {
+    return [ipv6[6] >> 8, ipv6[6] & 0xff, ipv6[7] >> 8, ipv6[7] & 0xff].join('.');
+  }
+
+  return `${ipv6.slice(0, 4).map((group) => group.toString(16)).join(':')}::/64`;
+}
+
 async function hashClientIp(ipAddress) {
-  const bytes = new TextEncoder().encode(ipAddress || 'unknown');
+  const bytes = new TextEncoder().encode(rateLimitKeyForIp(ipAddress));
   const digest = await crypto.subtle.digest('SHA-256', bytes);
   return Array.from(new Uint8Array(digest), (value) =>
     value.toString(16).padStart(2, '0')
@@ -1597,7 +1620,8 @@ function parseIpv6(value) {
       return null;
     }
     embedded.push((v4[0] << 8) | v4[1], (v4[2] << 8) | v4[3]);
-    head = value.slice(0, lastColon);
+    // A "::" right before the IPv4 part belongs to the head as a whole.
+    head = value.slice(0, value[lastColon - 1] === ':' ? lastColon + 1 : lastColon);
   }
 
   const halves = head.split('::');
