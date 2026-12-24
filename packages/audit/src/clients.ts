@@ -10,6 +10,7 @@ import {
   type ExclusionLists,
   type ExclusionReason,
 } from './clients-exclusions.js';
+import { trimTrailingSlashes } from './linear-scan.js';
 import { registrableDomain } from './registrable-domain.js';
 
 /**
@@ -396,7 +397,7 @@ const ITEM_PARENT = /^(portfolio|[a-z0-9-]+-portfolio|our-work|projects?|case-st
 const ITEM_SLUG_SKIP = /^(page|category|categories|tag|tags|feed|amp|author)$/i;
 
 function pathKey(url: URL): string {
-  return `${url.origin}${url.pathname.replace(/\/+$/, '')}`;
+  return `${url.origin}${trimTrailingSlashes(url.pathname)}`;
 }
 
 /**

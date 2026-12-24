@@ -16,7 +16,7 @@ import {
 import { evaluateSiteChecks, scoreChecks, type ScoreReport } from '@agentmarkup/core/score';
 import { collectSiteEvidence, HOST_REFUSAL_REASONS, type CollectOptions } from './collect.js';
 import { countByLevel, worstLevel, type AuditFinding } from './findings.js';
-import { declaresSitemap } from './linear-scan.js';
+import { declaresSitemap, trimTrailingSlashes } from './linear-scan.js';
 import { safeFetch, type FetchResult, type HostResolver } from './net.js';
 
 export interface AuditOptions {
@@ -69,7 +69,7 @@ function originOf(url: string): string {
   try {
     return new URL(url).origin;
   } catch {
-    return url.replace(/\/+$/, '');
+    return trimTrailingSlashes(url);
   }
 }
 
@@ -81,7 +81,7 @@ function originOf(url: string): string {
 function markdownMirrorUrl(pageUrl: string): string | null {
   try {
     const url = new URL(pageUrl);
-    const path = url.pathname.replace(/\/+$/, '');
+    const path = trimTrailingSlashes(url.pathname);
     if (path === '') return `${url.origin}/index.md`;
     if (/\.[a-z0-9]+$/i.test(path)) return null;
     return `${url.origin}${path}.md`;

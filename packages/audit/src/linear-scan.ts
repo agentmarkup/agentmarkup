@@ -85,6 +85,13 @@ export function hasEmptyRootContainer(html: string): boolean {
   return false;
 }
 
+/** Same result as replacing `/\/+$/` with nothing, which was quadratic in a run of slashes. */
+export function trimTrailingSlashes(value: string): string {
+  let end = value.length;
+  while (end > 0 && value.charCodeAt(end - 1) === 47) end -= 1;
+  return value.slice(0, end);
+}
+
 /** Text of the first `<title>`; if that one is not closed, no later one is. */
 export function findTitleText(html: string): string | null {
   const opener = /<title\b/gi;

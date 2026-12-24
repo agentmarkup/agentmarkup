@@ -11,6 +11,7 @@ import {
   hasNonEmptyContentAttr,
   relHasAlternate,
   robotsFieldValue,
+  trimTrailingSlashes,
 } from '../src/linear-scan.js';
 
 /**
@@ -42,6 +43,7 @@ const before = {
   rel: (s: string) => /\brel=["']?[^"'>]*\balternate\b/i.test(s),
   sitemap: (s: string) => /^\s*sitemap\s*:/im.test(s),
   robotsField: (s: string) => s.trim().match(/^user-agent\s*:\s*(.+)$/i)?.[1] ?? null,
+  trailingSlashes: (s: string) => s.replace(/\/+$/, ''),
 };
 
 const HTML_TOKENS = [
@@ -112,5 +114,18 @@ describe('N2 helpers return what the pre-fix regexes returned', () => {
     }
     // The generator must reach both outcomes, or the comparison proves nothing.
     expect(results.size).toBeGreaterThan(1);
+  });
+});
+
+describe('AUD-PATHKEY helper returns what the pre-fix regex returned', () => {
+  it('AUD-PATHKEY trimTrailingSlashes', () => {
+    let trimmed = 0;
+    for (const input of samples(['/', '//', '///', 'a', '.', '\n', '\\', '\u2028'], 20_000)) {
+      const expected = before.trailingSlashes(input);
+      if (trimTrailingSlashes(input) !== expected) throw new Error(JSON.stringify(input));
+      if (expected !== input) trimmed += 1;
+    }
+    expect(trimmed).toBeGreaterThan(0);
+    expect(trimTrailingSlashes('///')).toBe('');
   });
 });
