@@ -111,6 +111,8 @@ console.log(report.score, report.grade, report.analysisStatus);
 
 Requests are made with an SSRF-safe fetch: `localhost`, private, loopback, link-local, CGNAT, and IPv6-bypass address forms are refused, ports other than 80 and 443 are refused, redirects are followed manually and re-validated per hop, and responses are size- and time-bounded. The blocklist mirrors the hosted checker at [agentmarkup.dev](https://agentmarkup.dev).
 
+The text report shows control characters from the audited site as visible text (`\x1b`), so a page cannot recolour, rewrite or add report lines or send commands to your terminal. `--json` keeps the raw evidence: `JSON.stringify` escapes ESC and the other characters below U+0020, but leaves U+007F to U+009F, line separators and bidirectional controls as they are. If you print fields from the JSON yourself, pass them through the exported `sanitizeForTerminal` first.
+
 ## License
 
 MIT © Sebastian Cochinescu and Anima Felix

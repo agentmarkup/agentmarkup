@@ -17,31 +17,57 @@ const GLYPH: Record<AuditLevel, string> = {
 
 const ORDER: Record<AuditLevel, number> = { error: 0, warn: 1, pass: 2 };
 
+// Everything that can move the cursor, recolour, break or reorder a line: C0
+// except tab, DEL, C1, line and paragraph separators, bidi overrides and isolates.
+// eslint-disable-next-line no-control-regex -- matching control characters is the point
+const TERMINAL_CONTROLS = /[\u0000-\u0008\u000a-\u001f\u007f-\u009f\u2028-\u202e\u2066-\u2069]/g;
+
+/**
+ * Makes control characters visible (`\x1b`, `\u202e`) so text from an audited
+ * site cannot drive the terminal. Line breaks are escaped too: only the report
+ * breaks its lines. Single characters are escaped, never whole sequences, so
+ * unknown or split sequences are covered.
+ */
+export function sanitizeForTerminal(value: string): string {
+  return value.replace(TERMINAL_CONTROLS, (char) => {
+    const code = char.charCodeAt(0);
+    return code <= 0xff
+      ? `\\x${code.toString(16).padStart(2, '0')}`
+      : `\\u${code.toString(16).padStart(4, '0')}`;
+  });
+}
+
+/**
+ * Applied to every value the text report interpolates, numbers included: a
+ * report read back from JSON can hold a string where the type says number.
+ */
+const t = (value: unknown): string => sanitizeForTerminal(String(value));
+
 export function renderText(report: AuditReport): string {
   const lines: string[] = [];
   lines.push('');
-  lines.push(`${BOLD}agentmarkup audit${RESET} ${DIM}${report.url}${RESET}`);
+  lines.push(`${BOLD}agentmarkup audit${RESET} ${DIM}${t(report.url)}${RESET}`);
   lines.push('');
 
   const sorted = [...report.findings].sort(
     (a, b) => ORDER[a.level] - ORDER[b.level]
   );
   for (const f of sorted) {
-    lines.push(`  ${GLYPH[f.level]} ${f.title}`);
-    lines.push(`    ${DIM}${f.detail}${RESET}`);
-    if (f.evidence) lines.push(`    ${DIM}evidence: ${f.evidence}${RESET}`);
-    if (f.fix) lines.push(`    ${DIM}fix: ${f.fix}${RESET}`);
+    lines.push(`  ${GLYPH[f.level] ?? t(f.level)} ${t(f.title)}`);
+    lines.push(`    ${DIM}${t(f.detail)}${RESET}`);
+    if (f.evidence) lines.push(`    ${DIM}evidence: ${t(f.evidence)}${RESET}`);
+    if (f.fix) lines.push(`    ${DIM}fix: ${t(f.fix)}${RESET}`);
     lines.push('');
   }
 
   const { passed, checks, error, warn } = report.summary;
   const headline =
     error > 0
-      ? `${RED}${error} error(s)${RESET}, ${warn} warning(s)`
+      ? `${RED}${t(error)} error(s)${RESET}, ${t(warn)} warning(s)`
       : warn > 0
-        ? `${YELLOW}${warn} warning(s)${RESET}`
+        ? `${YELLOW}${t(warn)} warning(s)${RESET}`
         : `${GREEN}all clear${RESET}`;
-  lines.push(`  ${BOLD}${passed}/${checks} checks passed${RESET} — ${headline}`);
+  lines.push(`  ${BOLD}${t(passed)}/${t(checks)} checks passed${RESET} — ${headline}`);
   lines.push('');
   if (report.score) {
     lines.push(...renderScoreLines(report.score));
@@ -63,38 +89,38 @@ export function renderScoreLines(score: ScoreReport): string[] {
     const answered = score.blockedKind === 'http-status' ? undefined : score.blockedReason?.match(/HTTP (\d{3})/)?.[1];
     lines.push(
       score.blockedKind === 'http-status'
-        ? `  ${BOLD}Agent-readiness score${RESET}: not available - the ${score.blockedReason ?? 'homepage answered an error status'}, so there is nothing to score; make the site root serve a page`
+        ? `  ${BOLD}Agent-readiness score${RESET}: not available - the ${t(score.blockedReason ?? 'homepage answered an error status')}, so there is nothing to score; make the site root serve a page`
         : answered
-          ? `  ${BOLD}Agent-readiness score${RESET}: not available - the homepage answered HTTP ${answered} ${Number(answered) >= 300 ? 'instead of a page' : 'without a readable page'} (never counted against the site); re-run in a few minutes`
+          ? `  ${BOLD}Agent-readiness score${RESET}: not available - the homepage answered HTTP ${t(answered)} ${Number(answered) >= 300 ? 'instead of a page' : 'without a readable page'} (never counted against the site); re-run in a few minutes`
           : `  ${BOLD}Agent-readiness score${RESET}: not available - we could not reach the site in time; re-run`
     );
-    lines.push(`    ${DIM}catalog ${score.catalogVersion}, formula ${score.formulaVersion}, methodology: https://agentmarkup.dev/score/${RESET}`);
+    lines.push(`    ${DIM}catalog ${t(score.catalogVersion)}, formula ${t(score.formulaVersion)}, methodology: https://agentmarkup.dev/score/${RESET}`);
     return lines;
   }
   const colour = score.score >= 86 ? GREEN : score.score >= 70 ? YELLOW : RED;
   lines.push(
-    `  ${BOLD}Agent-readiness score${RESET}: ${colour}${score.score}/100${RESET}, grade ${BOLD}${score.grade}${RESET} (${score.label}), raw ${score.raw}`
+    `  ${BOLD}Agent-readiness score${RESET}: ${colour}${t(score.score)}/100${RESET}, grade ${BOLD}${t(score.grade)}${RESET} (${t(score.label)}), raw ${t(score.raw)}`
   );
   lines.push(
-    `    ${DIM}required ${score.required.earned}/${score.required.available} (${score.required.passing} of ${score.required.total} passing), recommended ${score.recommended.earned}/${score.recommended.available} (${score.recommended.passing} of ${score.recommended.total}), bonus +${score.bonus.points} from ${score.bonus.signals} signal(s)${RESET}`
+    `    ${DIM}required ${t(score.required.earned)}/${t(score.required.available)} (${t(score.required.passing)} of ${t(score.required.total)} passing), recommended ${t(score.recommended.earned)}/${t(score.recommended.available)} (${t(score.recommended.passing)} of ${t(score.recommended.total)}), bonus +${t(score.bonus.points)} from ${t(score.bonus.signals)} signal(s)${RESET}`
   );
   if (score.analysisStatus === 'partial') {
     // A run is partial when a check or a recorded resource is unverified; a
     // timed-out sample page can leave zero unverified checks, so both count.
     const reasons: string[] = [];
     if (score.unverifiedChecks.length > 0) {
-      reasons.push(`${score.unverifiedChecks.length} check(s) could not be verified on this run (${score.unverifiedChecks.join(', ')})`);
+      reasons.push(`${score.unverifiedChecks.length} check(s) could not be verified on this run (${t(score.unverifiedChecks.join(', '))})`);
     }
     const resources = score.unverifiedResources ?? [];
     if (resources.length > 0) {
-      reasons.push(`${resources.length} resource(s) could not be fetched on this run (${resources.join(', ')})`);
+      reasons.push(`${resources.length} resource(s) could not be fetched on this run (${t(resources.join(', '))})`);
     }
     const reason = reasons.length > 0 ? reasons.join('; ') : 'a resource could not be verified on this run';
     const range = !score.range
       ? ''
       : score.range.pessimistic === score.range.optimistic
-        ? `; the score is ${score.range.pessimistic} either way`
-        : `; the score is between ${score.range.pessimistic} and ${score.range.optimistic}`;
+        ? `; the score is ${t(score.range.pessimistic)} either way`
+        : `; the score is between ${t(score.range.pessimistic)} and ${t(score.range.optimistic)}`;
     lines.push(`    ${YELLOW}provisional${RESET}: ${reason}${range}; re-run to confirm`);
   } else {
     lines.push(`    ${DIM}status: complete${RESET}`);
@@ -102,15 +128,15 @@ export function renderScoreLines(score: ScoreReport): string[] {
   if (score.topFixes.length > 0) {
     lines.push(`    ${DIM}top fixes:${RESET}`);
     for (const fix of score.topFixes) {
-      const gain = fix.estGain === null ? '' : ` (+${fix.estGain})`;
-      lines.push(`      ${fix.status === 'fail' ? RED : YELLOW}${fix.id}${RESET}${gain} ${DIM}${fix.evidence}${RESET}`);
+      const gain = fix.estGain === null ? '' : ` (+${t(fix.estGain)})`;
+      lines.push(`      ${fix.status === 'fail' ? RED : YELLOW}${t(fix.id)}${RESET}${gain} ${DIM}${t(fix.evidence)}${RESET}`);
     }
   }
   if (score.samplePageUrl) {
-    lines.push(`    ${DIM}sample page: ${score.samplePageUrl}${RESET}`);
+    lines.push(`    ${DIM}sample page: ${t(score.samplePageUrl)}${RESET}`);
   }
   lines.push(
-    `    ${DIM}catalog ${score.catalogVersion}, formula ${score.formulaVersion}, methodology: https://agentmarkup.dev/score/${RESET}`
+    `    ${DIM}catalog ${t(score.catalogVersion)}, formula ${t(score.formulaVersion)}, methodology: https://agentmarkup.dev/score/${RESET}`
   );
   return lines;
 }

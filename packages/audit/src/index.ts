@@ -2,7 +2,7 @@ export { audit } from './audit.js';
 export type { AuditOptions, AuditReport } from './audit.js';
 export { run } from './cli.js';
 export type { RunContext } from './cli.js';
-export { renderJson, renderScoreLines, renderText } from './report.js';
+export { renderJson, renderScoreLines, renderText, sanitizeForTerminal } from './report.js';
 export {
   COLLECTOR_USER_AGENT,
   COLLECTOR_VERSION,

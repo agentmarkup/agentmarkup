@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { createRequire } from 'node:module';
 import { run } from './cli.js';
+import { sanitizeForTerminal } from './report.js';
 
 function resolveVersion(): string {
   try {
@@ -18,7 +19,7 @@ run(process.argv.slice(2), { version: resolveVersion() })
   })
   .catch((error: unknown) => {
     process.stderr.write(
-      `agentmarkup-audit: ${error instanceof Error ? error.message : String(error)}\n`
+      `agentmarkup-audit: ${sanitizeForTerminal(error instanceof Error ? error.message : String(error))}\n`
     );
     process.exitCode = 1;
   });

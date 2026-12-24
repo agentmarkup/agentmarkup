@@ -1,7 +1,7 @@
 import { parseArgs } from 'node:util';
 import { normalizeTargetUrl } from './collect.js';
 import { audit, type AuditOptions } from './audit.js';
-import { renderJson, renderText } from './report.js';
+import { renderJson, renderText, sanitizeForTerminal } from './report.js';
 
 const HELP = `agentmarkup audit — see a URL the way AI crawlers do
 
@@ -73,7 +73,9 @@ export async function run(argv: string[], ctx: RunContext): Promise<number> {
   try {
     options = parseOptions(argv);
   } catch (error) {
-    err(`agentmarkup-audit: ${error instanceof Error ? error.message : String(error)}\n`);
+    // The message can quote argv. Its own line breaks (the help text) stay.
+    const message = error instanceof Error ? error.message : String(error);
+    err(`agentmarkup-audit: ${message.split('\n').map(sanitizeForTerminal).join('\n')}\n`);
     return 2;
   }
   const { url, timeoutMs, json, score } = options;
