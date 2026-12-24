@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { run } from '../src/cli.js';
 
 function capture() {
@@ -43,5 +43,45 @@ describe('cli argument handling', () => {
     const code = await run(['--timeout', 'soon', 'https://example.com'], c.ctx);
     expect(code).toBe(2);
     expect(c.err.join('')).toContain('--timeout');
+  });
+
+  it.each([
+    ['not a url'],
+    ['not a url', '--score'],
+    ['ftp://example.com'],
+    ['https://localhost/'],
+    ['https://user:pass@example.com/'],
+    ['example.com', 'other.example.com'],
+    ['example.com', '--typo'],
+    ['example.com', '--timeout=oops'],
+  ])('rejects invalid arguments before fetching (%j)', async (...args) => {
+    const c = capture();
+    const fetch = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('unexpected fetch'));
+    try {
+      expect(await run(args, c.ctx)).toBe(2);
+      expect(fetch).not.toHaveBeenCalled();
+      expect(c.out).toHaveLength(0);
+      expect(c.err.join('')).toContain('agentmarkup-audit:');
+    } finally {
+      fetch.mockRestore();
+    }
+  });
+
+  it('audits the requested path and fails on a missing page even when the root works', async () => {
+    const c = capture();
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const { pathname } = new URL(String(input));
+      return pathname === '/' ? new Response('<html>Home</html>') : new Response('', { status: 404 });
+    });
+    try {
+      expect(await run(['example.com/missing', '--timeout=15000', '--json'], c.ctx)).toBe(1);
+      const report = JSON.parse(c.out.join(''));
+      expect(report.url).toBe('https://example.com/missing');
+      expect(report.findings).toContainEqual(
+        expect.objectContaining({ code: 'crawler.control-failed', level: 'error' })
+      );
+    } finally {
+      fetch.mockRestore();
+    }
   });
 });

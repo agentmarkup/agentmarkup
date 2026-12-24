@@ -502,6 +502,22 @@ describe('@agentmarkup/cli meta', () => {
     expect(await run(['frobnicate'], { cwd: fixture.root })).toBe(2);
   });
 
+  it.each([
+    ['generate', 'dist', 'second'],
+    ['check', 'dist', 'second'],
+    ['generate', 'dist', '--strict'],
+    ['check', 'dist', '--dry-run'],
+  ])('rejects %s %s %s before touching output', async (...args) => {
+    const html = page('Installation');
+    const fixture = await createFixture({
+      'agentmarkup.config.mjs': BASE_CONFIG,
+      'dist/index.html': html,
+    });
+    expect(await run(args, { cwd: fixture.root })).toBe(2);
+    expect(await readFile(join(fixture.outDir, 'index.html'), 'utf8')).toBe(html);
+    expect(existsSync(join(fixture.outDir, 'llms.txt'))).toBe(false);
+  });
+
   it('prints the version for --version', async () => {
     expect(await run(['generate', '--version'], { version: '9.9.9' })).toBe(0);
   });

@@ -84,6 +84,15 @@ export function parseArgs(argv: string[]): ParsedArgs {
 
   parsed.command = positionals[0];
   parsed.outDir = positionals[1];
+  if (positionals.length > 2) {
+    throw new Error('Expected at most one output directory');
+  }
+  if (parsed.command === 'generate' && parsed.strict) {
+    throw new Error('--strict is only supported by check');
+  }
+  if (parsed.command === 'check' && parsed.dryRun) {
+    throw new Error('--dry-run is only supported by generate');
+  }
   return parsed;
 }
 

@@ -61,12 +61,15 @@ export function analyzeCrawlerAccess(
   const controlTextLength = stripTags(control.body ?? '').length;
 
   if (control.error || controlClass !== 2) {
+    // This is the requested page. The separate not-found probe expects a 404.
+    const missing = control.status === 404 || control.status === 410;
     findings.push({
       code: 'crawler.control-failed',
-      level: 'warn',
-      title: 'Could not establish a browser baseline',
-      detail:
-        'The control request (normal browser user-agent) did not return a 2xx response, so bot-vs-browser differences cannot be judged reliably.',
+      level: missing ? 'error' : 'warn',
+      title: missing ? 'Requested page not found' : 'Could not establish a browser baseline',
+      detail: missing
+        ? `The browser request for the audited URL returned HTTP ${control.status}. There is no page to compare with the crawler responses.`
+        : 'The control request (normal browser user-agent) did not return a 2xx response, so bot-vs-browser differences cannot be judged reliably.',
       evidence: `browser control: status=${control.status ?? 'none'}${
         control.error ? ` error=${control.error}` : ''
       }`,

@@ -1,3 +1,5 @@
+import { parseArgs } from 'node:util';
+import { normalizeTargetUrl } from './collect.js';
 import { audit, type AuditOptions } from './audit.js';
 import { renderJson, renderText } from './report.js';
 
@@ -29,9 +31,29 @@ export interface RunContext {
   collect?: AuditOptions['collect'];
 }
 
-function normalizeUrl(input: string): string {
-  if (/^https?:\/\//i.test(input)) return input;
-  return `https://${input}`;
+function parseOptions(args: string[]) {
+  const { values, positionals } = parseArgs({
+    args,
+    allowPositionals: true,
+    options: {
+      json: { type: 'boolean' },
+      score: { type: 'boolean' },
+      timeout: { type: 'string' },
+    },
+  });
+  const target = positionals[0]?.trim();
+  if (!target) throw new Error('missing <url>\n\n' + HELP);
+  if (positionals.length !== 1) throw new Error('expected exactly one <url>');
+
+  const timeoutMs = values.timeout === undefined ? undefined : Number(values.timeout);
+  if (timeoutMs !== undefined && (!Number.isFinite(timeoutMs) || timeoutMs <= 0)) {
+    throw new Error('--timeout expects a positive number of milliseconds');
+  }
+
+  // Apply the collector's public URL checks, keeping the path for the page audit.
+  normalizeTargetUrl(target);
+  const url = /^https?:\/\//i.test(target) ? target : `https://${target}`;
+  return { url, timeoutMs, json: values.json, score: values.score };
 }
 
 export async function run(argv: string[], ctx: RunContext): Promise<number> {
@@ -47,31 +69,14 @@ export async function run(argv: string[], ctx: RunContext): Promise<number> {
     return 0;
   }
 
-  const json = argv.includes('--json');
-  const score = argv.includes('--score');
-  let timeoutMs: number | undefined;
-  const timeoutIdx = argv.indexOf('--timeout');
-  if (timeoutIdx !== -1) {
-    const raw = Number(argv[timeoutIdx + 1]);
-    if (!Number.isFinite(raw) || raw <= 0) {
-      err('agentmarkup-audit: --timeout expects a positive number of milliseconds\n');
-      return 2;
-    }
-    timeoutMs = raw;
-  }
-
-  const positional = argv.filter(
-    (arg, i) =>
-      !arg.startsWith('-') && argv[i - 1] !== '--timeout'
-  );
-  const target = positional[0];
-  if (!target) {
-    err('agentmarkup-audit: missing <url>\n\n');
-    err(HELP);
+  let options: ReturnType<typeof parseOptions>;
+  try {
+    options = parseOptions(argv);
+  } catch (error) {
+    err(`agentmarkup-audit: ${error instanceof Error ? error.message : String(error)}\n`);
     return 2;
   }
-
-  const url = normalizeUrl(target);
+  const { url, timeoutMs, json, score } = options;
   const fetchedAt = (ctx.now ?? (() => new Date().toISOString()))();
 
   const report = await audit(url, {

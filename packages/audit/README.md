@@ -31,7 +31,11 @@ npx @agentmarkup/audit https://example.com --score
 | `--version` | Print the version |
 | `--help` | Show the help text |
 
-Bare domains are normalized to `https://`. Exit code is `1` when any **error**-level finding is present (a CI gate), `0` otherwise, `2` on a usage error.
+Pass one public HTTP or HTTPS URL. Bare domains default to `https://`. The page audit checks the path you supply. The optional score starts at the site root.
+
+The command exits with `0` for passes and warnings, `1` for any error-level finding, and `2` for usage errors. Invalid targets, extra URLs, unknown flags and invalid timeouts stop the command before any requests.
+
+An HTTP 404 or 410 on the **requested page** is an error. The separate probe of a deliberately missing path expects a 404 or 410.
 
 ## What it checks
 
@@ -39,12 +43,14 @@ Bare domains are normalized to `https://`. Exit code is `1` when any **error**-l
 | --- | --- |
 | **Crawler access** | Fetches as each AI crawler user-agent and diffs against a browser control. Flags challenges, differential blocks, rate limits, origin errors, and when an *accessible* crawler gets materially less content than a browser (JS-gated or cloaked pages). |
 | **JS dependence** | Measures whether the raw (un-executed) HTML actually contains content, or is an empty `#root`/`#app` shell that only fills in after JavaScript runs. |
-| **robots.txt** | Checks the root rule for each expected crawler, including rules inside agentmarkup's managed block. Uses the wildcard group when the crawler has no matching group. Also checks for a Content-Signal policy. |
+| **robots.txt** | Checks the root rule for each expected crawler, including rules inside agentmarkup's managed block. Uses the wildcard group when the crawler has no matching group. Warns if Content-Signal is missing or the same user agent receives conflicting preferences. |
 | **llms.txt** | Fetches `/llms.txt` (guarding against HTML soft-404s), validates it, and checks the homepage links it for discovery. |
 | **JSON-LD** | Extracts JSON-LD and flags only unparseable or type-less blocks; parseable structured data (including `@graph`) passes. |
 | **Markdown mirror** | Detects a fetchable markdown mirror or a `text/markdown` alternate link - the clean, low-noise version agents prefer. |
 | **Sitemap** | Checks for `/sitemap.xml`, a `Sitemap:` directive in robots.txt, or common non-standard sitemap paths. |
 | **Page metadata** | Checks for a title, meta description, and canonical link. |
+
+A CDN and an origin can both add a wildcard `Content-Signal` policy. If one declares `ai-train=no` and the other declares `ai-train=yes`, the audit reports both values under `robots.content-signal-conflict`. Different policies for different user agents are allowed. The score checks for the presence of a policy independently of that warning.
 
 ## The agent-readiness score (`--score`)
 

@@ -114,6 +114,53 @@ describe('analyzeRobots', () => {
     expect(cs?.detail).toContain('not one of the recognized values');
   });
 
+  it('warns about contradictory wildcard policies in either order', () => {
+    const edge = 'User-agent: *\nContent-Signal: search=yes, ai-train=no, use=reference\nAllow: /';
+    const site = 'User-agent: *\nContent-Signal: ai-train=yes, search=yes, ai-input=yes';
+    for (const body of [edge + '\n\n' + site, site + '\n' + edge]) {
+      const findings = analyzeRobots(result({ body }));
+      const signal = findings.find((x) => x.code === 'robots.content-signal-conflict');
+      expect(signal?.level).toBe('warn');
+      expect(signal?.evidence).toContain('ai-train=no');
+      expect(signal?.evidence).toContain('ai-train=yes');
+      expect(findings.some((x) => x.code === 'robots.content-signal')).toBe(false);
+    }
+  });
+
+  it('keeps distinct scopes, matching repeats and comments out of conflicts', () => {
+    const body = [
+      'User-agent: *',
+      'Content-Signal: ai-train=no',
+      'User-agent: GPTBot',
+      'Content-Signal: ai-train=yes # ai-train=no',
+      'User-agent: gptbot',
+      'Content-Signal: AI-TRAIN=YES, use=reference',
+    ].join('\r\n');
+    const signal = analyzeRobots(result({ body })).find((x) => x.code === 'robots.content-signal');
+    expect(signal?.level).toBe('pass');
+    expect(signal?.evidence).toContain('ai-train=no');
+    expect(signal?.evidence).toContain('ai-train=yes');
+    expect(signal?.evidence).not.toContain('#');
+  });
+
+  it('checks overlapping user-agent groups and repeated keys in a single rule', () => {
+    for (const body of [
+      'User-agent: GPTBot\nUser-agent: ClaudeBot\nContent-Signal: search=no\nUser-agent: claudebot\nContent-Signal: search=yes',
+      'User-agent: *\nContent-Signal: ai-input=no, AI-INPUT=yes',
+    ]) {
+      expect(analyzeRobots(result({ body }))).toContainEqual(
+        expect.objectContaining({ code: 'robots.content-signal-conflict', level: 'warn' })
+      );
+    }
+  });
+
+  it.each(['# comment', 'no-pair', 'ai-train='])('ignores empty policies (%s)', (value) => {
+    const body = 'User-agent: *\nContent-Signal: ' + value;
+    expect(analyzeRobots(result({ body }))).toContainEqual(
+      expect.objectContaining({ code: 'robots.no-content-signal', level: 'warn' })
+    );
+  });
+
   it('warns when robots.txt is missing', () => {
     const f = analyzeRobots(result({ status: 404, ok: false, body: null }));
     expect(f.find((x) => x.code === 'robots.missing')?.level).toBe('warn');

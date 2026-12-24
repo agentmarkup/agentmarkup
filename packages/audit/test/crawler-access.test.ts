@@ -85,6 +85,14 @@ describe('analyzeCrawlerAccess', () => {
     ]);
     expect(findings).toHaveLength(1);
     expect(findings[0].code).toBe('crawler.control-failed');
+    expect(findings[0].level).toBe('warn');
+  });
+
+  it.each([404, 410])('reports HTTP %i on the requested page as an error', (status) => {
+    const findings = analyzeCrawlerAccess(result({ status, ok: false }), []);
+    expect(findings).toHaveLength(1);
+    expect(findings[0]).toMatchObject({ code: 'crawler.control-failed', level: 'error' });
+    expect(findings[0].evidence).toContain(String(status));
   });
 
   it('does not draw a conclusion when the crawler probe itself errors (including non-network errors)', () => {

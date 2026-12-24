@@ -111,36 +111,68 @@ export function analyzeJsDependence(control: FetchResult): AuditFinding[] {
 /** Recognized values of the Content Signals `use` content-use preference. */
 const CONTENT_SIGNAL_USE_VALUES = new Set(['immediate', 'reference', 'full']);
 
-/**
- * Read-only parse of every `Content-Signal:` directive in a robots.txt body.
- *
- * Tolerant by design: unknown keys and values are preserved verbatim so the
- * audit can *report* emerging syntax (such as the `use=` content-use field
- * Cloudflare added to Content Signals) without treating it as invalid. This
- * never writes anything; the generator deliberately does not emit `use=` yet.
- */
-export function parseContentSignal(body: string): {
-  present: boolean;
-  directives: Record<string, string>;
-  raw: string[];
-} {
-  const raw: string[] = [];
-  const directives: Record<string, string> = {};
-  const re = /^[ \t]*content-signal[ \t]*:[ \t]*(.+?)[ \t]*$/gim;
-  let match: RegExpExecArray | null;
-  while ((match = re.exec(body)) !== null) {
-    const value = match[1].trim();
-    if (!value) continue;
-    raw.push(value);
-    for (const pair of value.split(',')) {
+// Compare known preferences only within the same user-agent scope. Keep
+// unfamiliar key/value pairs in the evidence for forward compatibility.
+const CONTENT_SIGNAL_KEYS = new Set(['ai-train', 'search', 'ai-input', 'use']);
+
+function parseContentSignal(body: string) {
+  const policies = new Map<string, string>();
+  const declared: string[] = [];
+  const useValues = new Set<string>();
+  let conflict: string | undefined;
+  let agents: string[] = [];
+  const group = new Set<string>();
+  let hasRules = false;
+
+  function finishGroup() {
+    if (group.size) {
+      const prefix = agents.length ? `User-agent: ${agents.join(', ')} — ` : '';
+      declared.push(prefix + [...group].join(', '));
+    }
+    agents = [];
+    group.clear();
+    hasRules = false;
+  }
+
+  for (const line of body.split(/\r\n?|\n/)) {
+    if (!line.trim()) {
+      finishGroup();
+      continue;
+    }
+    const record = line.split('#', 1)[0].trim();
+    const agent = record.match(/^user-agent\s*:\s*(.+)$/i);
+    if (agent) {
+      if (hasRules) finishGroup();
+      agents.push(agent[1].toLowerCase());
+      continue;
+    }
+    if (/^(allow|disallow)\s*:/i.test(record)) hasRules = true;
+    const signal = record.match(/^content-signal\s*:\s*(.+)$/i);
+    if (!signal) continue;
+    hasRules = true;
+    for (const pair of signal[1].split(',')) {
       const eq = pair.indexOf('=');
-      if (eq === -1) continue;
+      if (eq < 1) continue;
       const key = pair.slice(0, eq).trim().toLowerCase();
-      const val = pair.slice(eq + 1).trim().toLowerCase();
-      if (key) directives[key] = val;
+      const value = pair.slice(eq + 1).trim().toLowerCase();
+      const entry = `${key}=${value}`;
+      if (!key || !value || group.has(entry)) continue;
+      group.add(entry);
+      if (key === 'use') useValues.add(value);
+      if (conflict || !CONTENT_SIGNAL_KEYS.has(key)) continue;
+      for (const name of agents.length ? agents : ['*']) {
+        const scope = `${name} ${key}`;
+        const earlier = policies.get(scope);
+        if (earlier && earlier !== value) {
+          conflict = `User-agent: ${name} declares both ${key}=${earlier} and ${entry}.`;
+          break;
+        }
+        policies.set(scope, value);
+      }
     }
   }
-  return { present: raw.length > 0, directives, raw };
+  finishGroup();
+  return { evidence: declared.join(' | '), useValues, conflict };
 }
 
 /** robots.txt intent: are the crawlers we expect to allow actually blocked? */
@@ -180,34 +212,35 @@ export function analyzeRobots(robots: FetchResult): AuditFinding[] {
     });
   }
 
-  const contentSignal = parseContentSignal(body);
-  if (contentSignal.present) {
-    const declared = Object.entries(contentSignal.directives)
-      .map(([key, value]) => `${key}=${value}`)
-      .join(', ');
-    const useValue = contentSignal.directives['use'];
-    const hasUse = typeof useValue === 'string';
-    const useRecognized = hasUse && CONTENT_SIGNAL_USE_VALUES.has(useValue);
+  const { evidence, conflict, useValues } = parseContentSignal(body);
+  if (conflict) {
+    findings.push({
+      code: 'robots.content-signal-conflict',
+      level: 'warn',
+      title: 'Conflicting Content-Signal preferences in robots.txt',
+      detail: conflict,
+      evidence,
+      fix: 'Check the policies from your site and CDN. Keep one value per preference for each user agent.',
+    });
+  } else if (evidence) {
     const detail = [
       'The canonical Content-Signal directive is in robots.txt, where the Content Signals Policy and Lighthouse look for it.',
     ];
-    if (useRecognized) {
+    for (const value of useValues) {
       detail.push(
-        `It also declares the extended content-use preference use=${useValue} (immediate/reference/full), the field Cloudflare added to Content Signals for how AI may reuse the content.`
-      );
-    } else if (hasUse) {
-      detail.push(
-        `A use=${useValue} field is present but is not one of the recognized values (immediate, reference, full).`
+        CONTENT_SIGNAL_USE_VALUES.has(value)
+          ? `It also declares the extended content-use preference use=${value}.`
+          : `A use=${value} field is present but is not one of the recognized values (immediate, reference, full).`
       );
     }
     findings.push({
       code: 'robots.content-signal',
       level: 'pass',
-      title: hasUse
+      title: useValues.size
         ? 'Content-Signal policy present (with content-use preference)'
         : 'Content-Signal policy present in robots.txt',
       detail: detail.join(' '),
-      evidence: declared || contentSignal.raw.join(' | '),
+      evidence,
     });
   } else {
     findings.push({

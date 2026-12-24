@@ -113,6 +113,8 @@ If you own the final prerender step, use the [Node processor](./packages/core/RE
 
 `@agentmarkup/cli` runs the pipeline over an existing directory with `agentmarkup generate ./dist`. Run `agentmarkup check ./dist` after the build to validate the files without changing them. Add `--strict` to fail on warnings such as a missing configured JSON-LD type, a missing mirror or a mismatched crawler policy.
 
+After deployment, run [`npx @agentmarkup/audit https://example.com/guide/ --score`](./packages/audit/README.md) to check a live page and score the site. Run it once per URL. A missing page (HTTP 404 or 410) fails the audit. Conflicting Content-Signal rules for the same user agent produce a warning.
+
 ## Current Features
 
 - Vite, Astro, Next.js, and Nuxt adapters, plus a framework-agnostic CLI
