@@ -1394,7 +1394,7 @@ describe('WRK-ERRTEXT: a storage error stays on the server', () => {
     vi.restoreAllMocks()
   })
 
-  it('WRK-ERRTEXT: a failed history write reports a fixed reason to the caller and to the next caller from the cache', async () => {
+  it('WRK-ERRTEXT: a failed history write reports a fixed reason to the caller and nothing of it to the next caller from the cache', async () => {
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
     installSite()
     const freshWorker = await loadWorker()
@@ -1415,7 +1415,7 @@ describe('WRK-ERRTEXT: a storage error stays on the server', () => {
     expect.soft(db.dump()).not.toMatch(/MARKER|D1_ERROR/)
     expect(first.storage).toEqual({ persisted: false, reason: 'database-write-failed' })
     expect(second.cache.hit).toBe(true)
-    expect(second.storage).toEqual(first.storage)
+    expect(second.storage).toEqual({ persisted: false, reason: 'served-from-cache' })
     expect(errorSpy).toHaveBeenCalledWith(
       'checker history write failed',
       expect.objectContaining({ message: d1Text })
@@ -1521,6 +1521,46 @@ describe('TEST-01: a successful check', () => {
     expect(db.rows('checker_checks')).toHaveLength(1)
     expect(row.cached_at).toBe(live.body.fetchedAt)
     expect(row.expires_at).toBe(live.body.cache.expiresAt)
+  })
+
+  it('W10: a cache hit reports that nothing was stored for its caller, and the cached copy holds no storage field', async () => {
+    installSite()
+    const freshWorker = await loadWorker()
+    const db = storingD1()
+    const run = async () => {
+      const response = await freshWorker.fetch(apiRequest('/api/check?url=example.com', { ip: nextClientIp() }), {
+        CHECKS_DB: db,
+      })
+      return (await response.json()) as Body
+    }
+
+    const live = await run()
+    expect(live).toMatchObject({ cache: { hit: false }, storage: { persisted: true, binding: 'CHECKS_DB' } })
+    const cached = await run()
+
+    expect(db.rows('checker_checks')).toHaveLength(1)
+    expect(cached.cache.hit).toBe(true)
+    expect.soft(cached.storage).toEqual({ persisted: false, reason: 'served-from-cache' })
+    expect.soft(JSON.parse(String(db.rows('checker_cache')[0].response_json))).not.toHaveProperty('storage')
+  })
+
+  it('W10: a cache row written before the fix is served without its stored storage field', async () => {
+    const calls = installSite()
+    const freshWorker = await loadWorker()
+    const db = storingD1()
+    insertCacheRow(
+      db,
+      'https://example.com/',
+      JSON.stringify({ targetUrl: 'https://example.com/', storage: { persisted: true, binding: 'CHECKS_DB' } }),
+      60_000
+    )
+
+    const response = await freshWorker.fetch(apiRequest('/api/check?url=example.com', { ip: nextClientIp() }), {
+      CHECKS_DB: db,
+    })
+
+    expect(calls).toEqual([])
+    expect(((await response.json()) as Body).storage).toEqual({ persisted: false, reason: 'served-from-cache' })
   })
 
   it('TEST-01: the cleanup deletes request events after 24 hours, history after 30 days and expired cache rows', async () => {

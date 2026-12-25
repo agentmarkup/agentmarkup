@@ -331,6 +331,8 @@ async function handleCheckRequest(request, url, env, checkStartTime) {
         {
           ...cachedResponse,
           normalizedFrom: getNormalizedFrom(input, cachedResponse.targetUrl),
+          // A cache hit writes no history row, whatever the first caller's run stored.
+          storage: { persisted: false, reason: 'served-from-cache' },
         },
         200,
         rateLimitHeaders(protection.metadata)
@@ -390,10 +392,12 @@ async function handleCheckRequest(request, url, env, checkStartTime) {
       storage,
     };
 
-    // The cache is shared between callers, so the submitted input stays out of
-    // it. The copy is shallow: cacheCheckResponse updates the shared fetchSummary.
+    // The cache is shared between callers, so the submitted input and what was
+    // stored for this caller stay out of it. The copy is shallow:
+    // cacheCheckResponse updates the shared fetchSummary.
     const cacheBody = { ...responseBody };
     delete cacheBody.normalizedFrom;
+    delete cacheBody.storage;
     await cacheCheckResponse(
       env,
       normalized,
@@ -1470,7 +1474,7 @@ async function persistCheckedUrl(env, payload, budget) {
       binding: 'CHECKS_DB',
     };
   } catch (error) {
-    // This object is returned to the caller and cached for others: no error text.
+    // This object is returned to the caller: no error text.
     console.error('checker history write failed', error);
     return {
       persisted: false,
