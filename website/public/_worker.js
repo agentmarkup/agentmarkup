@@ -657,7 +657,8 @@ async function handleSecurityScanRequest(request, url, env, checkStartTime) {
           ...cachedResponse,
           normalizedFrom: getNormalizedFrom(input, cachedResponse.targetUrl),
         },
-        200
+        200,
+        rateLimitHeaders(protection.metadata)
       );
     }
 

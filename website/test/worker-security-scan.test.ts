@@ -243,6 +243,23 @@ describe('TEST-01: a successful security scan', () => {
     expect(db.rows('checker_request_events')).toHaveLength(3)
   })
 
+  it("W9: a cached scan sends the caller's own quota in the rate-limit headers", async () => {
+    installScanSite()
+    const worker = await loadWorker()
+    const db = storingD1()
+    const ip = nextClientIp()
+    for (const [hit, remaining] of [[false, 9], [true, 8], [true, 7]] as const) {
+      const response = await worker.fetch(apiRequest('/api/security-scan', { ip, body: { url: 'example.com' } }), {
+        CHECKS_DB: db,
+      })
+      const body = (await response.json()) as ScanBody
+      expect(response.status).toBe(200)
+      expect(body.cache.hit).toBe(hit)
+      expect(body.protection.remainingChecks).toBe(remaining)
+      expect(response.headers.get('ratelimit-remaining')).toBe(String(remaining))
+    }
+  })
+
   it('TEST-01: a scan whose homepage redirects to another host skips the same-host probes', async () => {
     const calls = installSite((url) =>
       url.hostname === 'example.com'
