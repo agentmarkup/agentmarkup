@@ -1353,20 +1353,34 @@ async function cacheCheckResponse(
     return;
   }
 
-  const keys = targetUrl === normalized ? [normalized] : [normalized, targetUrl];
+  // The final root gets a copy only when this run measured that root. Without this
+  // check, any host that redirects into another site could replace its cached result.
+  const keys =
+    targetUrl !== normalized && measuredTargetRoot(normalized, payload.homepage?.finalUrl)
+      ? [normalized, targetUrl]
+      : [normalized];
   // The cached copy carries the statement count including its own cache writes,
   // the same number the live response reports once the write was attempted.
   if (payload.fetchSummary && budget) {
     payload.fetchSummary.d1Statements = budget.d1 + keys.length;
   }
-  const responseJson = JSON.stringify(payload);
+  const entries = keys.map((cacheKey) => [
+    cacheKey,
+    JSON.stringify(
+      cacheKey === normalized
+        ? payload
+        : // What a direct request for that root reports, not the submitter's URL.
+          { ...payload, homepage: { ...payload.homepage, requestedUrl: cacheKey } }
+    ),
+  ]);
 
   // Large targets (big homepages, sitemaps, llms-full.txt) can serialize past
   // D1's per-value size limit. Caching is best-effort: skip the write rather
   // than fail an otherwise-successful check with SQLITE_TOOBIG. Measure UTF-8
   // bytes (what D1 limits), not UTF-16 code units, so non-ASCII payloads are
   // judged correctly.
-  if (new TextEncoder().encode(responseJson).byteLength > MAX_CACHE_VALUE_BYTES) {
+  const encoder = new TextEncoder();
+  if (entries.some(([, json]) => encoder.encode(json).byteLength > MAX_CACHE_VALUE_BYTES)) {
     return;
   }
 
@@ -1374,7 +1388,7 @@ async function cacheCheckResponse(
 
   try {
     await env.CHECKS_DB.batch(
-      keys.map((cacheKey) =>
+      entries.map(([cacheKey, responseJson]) =>
         env.CHECKS_DB.prepare(
           `
             INSERT OR REPLACE INTO checker_cache (
@@ -1391,6 +1405,18 @@ async function cacheCheckResponse(
   } catch (error) {
     console.error('checker cache write failed', error);
   }
+}
+
+/** Whether a run submitted as one root ended on the root page of the same host, `www.` aside. */
+function measuredTargetRoot(normalized, finalUrl) {
+  if (!finalUrl) {
+    return false;
+  }
+  const final = new URL(finalUrl);
+  return (
+    final.pathname === '/' &&
+    hostnamesMatch(new URL(normalized).hostname, final.hostname)
+  );
 }
 
 async function persistCheckedUrl(env, payload, budget) {

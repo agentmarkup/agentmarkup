@@ -1304,6 +1304,90 @@ describe('SEC-01: the submitted URL stays with its caller', () => {
   })
 })
 
+describe('NEW-12: the cache row of the target root', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  const ROOT_HTML = '<html><head><title>Real root</title></head><body><h1>Real root</h1></body></html>'
+
+  /** Runs checks against one database; `redirects` maps a URL to the Location it answers with. */
+  const setup = async (redirects: Record<string, string>) => {
+    const calls = installSite((url) => {
+      const location = redirects[url.toString()]
+      if (location) return new Response(null, { status: 302, headers: { location } })
+      if (url.pathname === '/') return new Response(ROOT_HTML, { headers: { 'content-type': 'text/html' } })
+      if (url.pathname === '/u/mallory') {
+        return new Response('<html><body><h1>Deep page</h1></body></html>', { headers: { 'content-type': 'text/html' } })
+      }
+      return undefined
+    })
+    const freshWorker = await loadWorker()
+    const db = storingD1()
+    const check = async (url: string) => {
+      const response = await freshWorker.fetch(apiRequest('/api/check', { ip: nextClientIp(), body: { url } }), {
+        CHECKS_DB: db,
+      })
+      expect(response.status).toBe(200)
+      return (await response.json()) as CheckPayload & { targetUrl: string }
+    }
+    const keys = () => db.rows('checker_cache').map((row) => row.normalized_url).sort()
+    return { calls, check, keys }
+  }
+
+  it.each([
+    ['a deep page', 'https://victim.example.org/u/mallory'],
+    ['the root', 'https://victim.example.org/'],
+  ])('NEW-12: a redirect to %s of another host leaves one row and never answers for that host', async (_name, location) => {
+    const { calls, check, keys } = await setup({ 'https://a1.example.com/': location })
+
+    const redirected = await check('https://a1.example.com/')
+    expect(redirected.targetUrl).toBe('https://victim.example.org/')
+    expect(redirected.cache.cachedAt).not.toBeNull()
+    expect.soft(keys()).toEqual(['https://a1.example.com/'])
+    calls.length = 0
+
+    const direct = await check('https://victim.example.org/')
+    expect(direct.cache.hit).toBe(false)
+    expect(calls).toContain('https://victim.example.org/')
+    expect(direct.homepage).toMatchObject({
+      requestedUrl: 'https://victim.example.org/',
+      finalUrl: 'https://victim.example.org/',
+      body: ROOT_HTML,
+    })
+  })
+
+  it('NEW-12: a redirect to a deep page of the same host leaves one row', async () => {
+    const { check, keys } = await setup({ 'https://example.com/': 'https://www.example.com/u/mallory' })
+
+    const redirected = await check('https://example.com/')
+    expect(redirected.cache.cachedAt).not.toBeNull()
+    expect(keys()).toEqual(['https://example.com/'])
+    expect((await check('https://www.example.com/')).cache.hit).toBe(false)
+  })
+
+  it.each([
+    ['https://example.com/', 'https://www.example.com/'],
+    ['http://example.com/', 'https://example.com/'],
+  ])('NEW-12: a root redirect on the same host (%s to %s) answers both roots from the cache', async (from, to) => {
+    const { calls, check, keys } = await setup({ [from]: to })
+
+    const live = await check(from)
+    expect(live.homepage).toMatchObject({ requestedUrl: from, finalUrl: to })
+    expect(keys()).toEqual([from, to].sort())
+    calls.length = 0
+
+    const target = await check(to)
+    const submitted = await check(from)
+    expect(calls).toEqual([])
+    expect([target, submitted].map(({ cache }) => cache.hit)).toEqual([true, true])
+    // Each row names the root it is stored for, not the first caller's.
+    expect(target.homepage).toEqual({ ...live.homepage, requestedUrl: to })
+    expect(submitted.homepage).toEqual(live.homepage)
+  })
+})
+
 describe('WRK-ERRTEXT: a storage error stays on the server', () => {
   afterEach(() => {
     vi.unstubAllGlobals()
