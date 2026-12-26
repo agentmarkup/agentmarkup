@@ -1,6 +1,6 @@
 {
   "name": "@agentmarkup/core",
-  "version": "0.8.2",
+  "version": "0.9.0",
   "description": "Framework-agnostic llms.txt, llms-full.txt, A2A Agent Cards, JSON-LD, markdown mirrors, headers, AI crawler controls, validation, and a deterministic agent-readiness score",
   "type": "module",
   "license": "MIT",
