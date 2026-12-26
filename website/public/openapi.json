@@ -4,7 +4,7 @@
     "title": "agentmarkup public tools API",
     "version": "1.0.0",
     "summary": "Read-only machine-readability and passive security checks for public websites.",
-    "description": "Two endpoints back the tools on agentmarkup.dev. Both are read-only: they fetch public URLs on the caller's behalf and return findings. Nothing is stored on the caller's behalf beyond a short cache and rate-limit bookkeeping, and neither endpoint mutates the target site.\n\nThere are no API keys and no accounts. Access is rate limited per client IP and, after repeated requests from the same IP, may require a Cloudflare Turnstile token. These endpoints exist to serve the tools on this site; they are documented here so agents can use them correctly rather than by guessing. Use them only against sites you own or are authorised to test, and see the Terms of Service for the full authorised-use limits.\n\n## Versioning and deprecation\n\nThe stable contract is versioned in the URL path: `/api/v1/check` and `/api/v1/security-scan`. The unversioned paths `/api/check` and `/api/security-scan` are permanent aliases for v1 and will keep working; integrate against the versioned form.\n\nA breaking change ships as a new path prefix (`/api/v2/...`) rather than a change to v1. When a version is scheduled for removal its responses carry `Deprecation` and `Sunset` headers (RFC 9745 and RFC 8594), and the superseding version is announced at least 180 days before the sunset date. No version has been deprecated.\n\n## Rate limits\n\nRequests are limited per client IP. Every response carries the IETF `RateLimit-Policy`, `RateLimit-Limit`, `RateLimit-Remaining` and `RateLimit-Reset` header fields, and a 429 additionally carries `Retry-After`. Read them and self-throttle rather than discovering the limit by being refused.",
+    "description": "Two endpoints back the tools on agentmarkup.dev. Both are read-only: they fetch public URLs on the caller's behalf and return findings. Neither endpoint mutates the target site. What is kept is a short cache of the result, rate-limit bookkeeping and, for a check, a history row with the submitted and final site roots and the HTTP status codes. Of a submitted address only the site root is kept, never its path, query or fragment. The Privacy Policy gives the retention periods.\n\nThere are no API keys and no accounts. Access is rate limited per client IP and, after repeated requests from the same IP, may require a Cloudflare Turnstile token. These endpoints exist to serve the tools on this site; they are documented here so agents can use them correctly rather than by guessing. Use them only against sites you own or are authorised to test, and see the Terms of Service for the full authorised-use limits.\n\n## Versioning and deprecation\n\nThe stable contract is versioned in the URL path: `/api/v1/check` and `/api/v1/security-scan`. The unversioned paths `/api/check` and `/api/security-scan` are permanent aliases for v1 and will keep working; integrate against the versioned form.\n\nA breaking change ships as a new path prefix (`/api/v2/...`) rather than a change to v1. When a version is scheduled for removal its responses carry `Deprecation` and `Sunset` headers (RFC 9745 and RFC 8594), and the superseding version is announced at least 180 days before the sunset date. No version has been deprecated.\n\n## Rate limits\n\nRequests are limited per client IP. Every response carries the IETF `RateLimit-Policy`, `RateLimit-Limit`, `RateLimit-Remaining` and `RateLimit-Reset` header fields, and a 429 additionally carries `Retry-After`. Read them and self-throttle rather than discovering the limit by being refused.",
     "contact": {
       "name": "agentmarkup",
       "url": "https://agentmarkup.dev/contact/",
@@ -853,7 +853,7 @@
             }
           },
           "403": {
-            "description": "A cross-site browser request was rejected.",
+            "description": "Either a cross-site browser request was rejected (code `cross_site_forbidden`). Or repeated requests from this IP require a Cloudflare Turnstile token (code `verification_required`): solve the challenge with the returned site key and retry with `turnstileToken` in the body.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1044,7 +1044,7 @@
             }
           },
           "403": {
-            "description": "A cross-site browser request was rejected.",
+            "description": "Either a cross-site browser request was rejected (code `cross_site_forbidden`). Or repeated requests from this IP require a Cloudflare Turnstile token (code `verification_required`): solve the challenge with the returned site key and retry with `turnstileToken` in the body.",
             "content": {
               "application/json": {
                 "schema": {
