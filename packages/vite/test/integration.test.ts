@@ -221,6 +221,23 @@ describe('agentmarkup integration', () => {
     expect(report).not.toMatch(/a%20b.*missing a markdown alternate link/);
   });
 
+  it('CORE-DUPURL: a page without a head or body loses the link it was given when another page keeps its URL', async () => {
+    const root = await createFixture({
+      'docs.html': '<main><p>Docs text.</p></main>',
+      'docs/index.html': '<main><p>Index text.</p></main>',
+    });
+    const consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    await buildFixture(
+      root,
+      { site: 'https://example.com', name: 'Example', markdownPages: { enabled: true } },
+      ['docs.html', 'docs/index.html']
+    );
+    expect(await readDistFile(root, 'docs.html')).toContain('href="/docs.md"');
+    expect(await readDistFile(root, 'docs/index.html')).toBe('<main><p>Index text.</p></main>');
+    expect(await readDistFile(root, 'docs.md')).toContain('Docs text.');
+    expect(consoleSpy.mock.calls.flat().join('\n')).toContain('has the same URL as /docs.html');
+  });
+
   it('CORE-HEADERS-PATH: a page file name with a line break does not stop the build', async () => {
     const root = await createFixture({ 'index.html': '<main><p>Home text.</p></main>' });
     const consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
@@ -239,7 +256,8 @@ describe('agentmarkup integration', () => {
     expect(consoleSpy.mock.calls.flat().join('\n')).toContain('cannot be addressed as written');
   });
 
-  it('a page over the mirror length limit gets no alternate link, rule or content', async () => {
+  // Two 16 MB pages: about 2 s alone, several times that on a busy machine.
+  it('a page over the mirror length limit gets no alternate link, rule or content', { timeout: 60_000 }, async () => {
     const page = (text: string, tail = '') => `<html><head><title>T</title></head><body><main><p>${text}</p></main>${tail}</body></html>`;
     const filler = `<!--${'x'.repeat(16 * 1024 * 1024)}-->`;
     const root = await createFixture({
@@ -263,6 +281,40 @@ describe('agentmarkup integration', () => {
     const report = consoleSpy.mock.calls.flat().join('\n');
     expect(report.match(/longer than 16 Mi characters/g)).toHaveLength(1);
     expect(report).not.toContain('missing a markdown alternate link');
+  });
+
+  it('CORE-HEADERS-PATH: a page without a mirror is not warned about the _headers rule of one', async () => {
+    const page = (text: string, tail = '') => `<html><head><title>T</title></head><body><main><p>${text}</p></main>${tail}</body></html>`;
+    const root = await createFixture({ 'index.html': page('Home text.') });
+    const consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    await buildFixture(
+      root,
+      { site: 'https://example.com', name: 'Example', markdownPages: { enabled: true } },
+      ['index.html'],
+      [{
+        name: 'user-pages',
+        generateBundle() {
+          this.emitFile({ type: 'asset', fileName: 'long*.html', source: page('Long text.', `<!--${'x'.repeat(16 * 1024 * 1024)}-->`) });
+          this.emitFile({ type: 'asset', fileName: 'short*.html', source: page('Short text.') });
+          this.emitFile({ type: 'asset', fileName: 'kept*.html', source: page('Kept text.') });
+          this.emitFile({ type: 'asset', fileName: 'kept*.md', source: '# Kept\n\nHand-written mirror.\n' });
+        },
+      }]
+    );
+    await expect(readDistFile(root, 'long*.md')).rejects.toThrow(/ENOENT/);
+    expect(await readDistFile(root, 'short*.md')).toContain('Short text.');
+    expect(await readDistFile(root, 'kept*.md')).toContain('Hand-written mirror.');
+    // Only the lines about this build's own files are counted: another build may still be printing.
+    const report = consoleSpy.mock.calls
+      .flat()
+      .join('\n')
+      .split('\n')
+      .filter((line) => /\/(?:long|short|kept)\*/.test(line))
+      .join('\n');
+    expect(report.match(/longer than 16 Mi characters/g)).toHaveLength(1);
+    expect(report.match(/gets no canonical Link rule/g)).toHaveLength(2);
+    expect(report).toContain('Markdown mirror /short*.md gets no canonical Link rule');
+    expect(report).toContain('Markdown mirror /kept*.md gets no canonical Link rule');
   });
 
   it('checks coverage and inlines content from the final mirrors after writeBundle', async () => {

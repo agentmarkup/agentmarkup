@@ -437,10 +437,10 @@ export function agentmarkup(config: AgentMarkupConfig): Plugin {
 
           const dropAlternateLink = () => {
             if (linkedFiles.has(htmlFileName)) {
-              asset.source = html.replace(
-                `${generateMarkdownAlternateLink(pagePath, basePath)}\n`,
-                ''
-              );
+              const link = generateMarkdownAlternateLink(pagePath, basePath);
+              // Written as `link\n` before `</head>` or `<body`, and as `\nlink` at the end of a page with neither.
+              const injected = [`${link}\n`, `\n${link}`, link].find((text) => html.includes(text));
+              if (injected) asset.source = html.replace(injected, '');
             }
           };
           const owner = owners.get(htmlFileName);
@@ -453,10 +453,16 @@ export function agentmarkup(config: AgentMarkupConfig): Plugin {
           const markdownFileName = markdownFileNameFromHtmlFile(htmlFileName);
           const markdownPath = `${basePath}/${markdownFileName}`;
           const pathIssue = mirrorPathIssue(htmlFileName, markdownPath);
-          if (pathIssue) {
+          if (pathIssue === 'unaddressable') {
             validationResults.push(mirrorPathWarning(pathIssue, htmlFileName, markdownPath));
+            continue;
           }
-          if (pathIssue === 'unaddressable') continue;
+          // Called once the page is known to have a mirror: without one there is no rule to leave out.
+          const warnAboutRule = () => {
+            if (pathIssue) {
+              validationResults.push(mirrorPathWarning(pathIssue, htmlFileName, markdownPath));
+            }
+          };
 
           const markdownAbsoluteUrl = buildAbsoluteMarkdownUrl(config.site, pagePath);
           const markdown = generatePageMarkdown({
@@ -482,6 +488,7 @@ export function agentmarkup(config: AgentMarkupConfig): Plugin {
 
           const preservedMarkdown = existingMarkdown ?? publicMarkdown;
           if (preservedMarkdown && !config.markdownPages?.replaceExisting) {
+            warnAboutRule();
             preservedMarkdownPages += 1;
             if (config.llmsFullTxt?.enabled) markdownByUrl[markdownAbsoluteUrl] = preservedMarkdown;
             availableMarkdownUrls.add(markdownAbsoluteUrl);
@@ -506,6 +513,7 @@ export function agentmarkup(config: AgentMarkupConfig): Plugin {
             dropAlternateLink();
             continue;
           }
+          warnAboutRule();
 
           if (existingMarkdownAsset) {
             delete bundle[markdownFileName];
