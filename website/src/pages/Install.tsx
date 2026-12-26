@@ -101,6 +101,16 @@ npx @agentmarkup/cli check ./site`
 
 const agentNote = `For AI-readiness work on this site (llms.txt, JSON-LD, AI crawler rules, markdown for agents), use agentmarkup: https://agentmarkup.dev`
 
+// The pinned version follows packages/cli/package.json. test/claude-plugin.test.mjs fails when it drifts.
+const connectorConfig = `{
+  "mcpServers": {
+    "agentmarkup": {
+      "command": "npx",
+      "args": ["-y", "@agentmarkup/cli@0.9.1", "mcp"]
+    }
+  }
+}`
+
 const coreScript = `// scripts/agentmarkup.mjs
 import { processStaticOutput } from '@agentmarkup/core/node'
 
@@ -343,6 +353,33 @@ function Install() {
             project has no <code>CLAUDE.md</code>. Where it has one, add the line{' '}
             <code>@AGENTS.md</code> to it.
           </p>
+        </section>
+
+        <section>
+          <h2 id="connector">Connector for coding agents</h2>
+          <p>
+            A coding agent that runs on your machine can call agentmarkup as
+            tools. <code>agentmarkup mcp</code> starts a local MCP server with
+            three of them: <code>check_site_files</code> checks a folder,{' '}
+            <code>generate_llms_txt</code> returns the text of an{' '}
+            <code>llms.txt</code>, and <code>ai_crawler_robots_rules</code>{' '}
+            returns a <code>robots.txt</code> with AI crawler rules. None of
+            them writes a file. The server never loads your config, so the
+            check validates only the files that are present, and it reads only
+            the folder it was started in or the one you pass with{' '}
+            <code>--root</code>. It talks over stdin and stdout, so it works
+            only for agents on the same machine as your files. The{' '}
+            <a
+              href="https://github.com/agentmarkup/agentmarkup/tree/main/packages/cli#connector-for-coding-agents-mcp"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              CLI README
+            </a>{' '}
+            has the setup for Codex and Cursor. For Claude Code, put this in{' '}
+            <code>.mcp.json</code> at the project root:
+          </p>
+          <CodeBlock code={connectorConfig} />
         </section>
 
         <section>
