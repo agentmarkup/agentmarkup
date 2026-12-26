@@ -1,9 +1,16 @@
 // Unit checks for the batch scripts' shared libraries (scripts/lib/). Plain .mjs
 // for the same reason as claude-plugin.test.mjs, and nothing here imports a
 // built workspace package, so it runs before `pnpm build`. Never writes files.
+// One case runs scripts/score-panel.mjs itself, which imports the built audit
+// and core packages: it is skipped, with the reason, until they are built.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { basename, dirname, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { optionValue } from '../scripts/lib/args.mjs';
 import {
@@ -15,6 +22,7 @@ import {
   manualDiscoveryWithClaims,
   seedClientClaims,
 } from '../scripts/lib/batch-discovery.mjs';
+import { agencyDirPath, clientFilePath, pathInside, siteSlug } from '../scripts/lib/batch-paths.mjs';
 import { RESOURCE_KEYS, siteStat, statsFromSaved, summarizeSites } from '../scripts/lib/batch-summary.mjs';
 import { csvLine, parseCsvRows, stringifyCsv } from '../scripts/lib/csv.mjs';
 
@@ -284,4 +292,161 @@ test('discovery gate: skips only an unreadable homepage or a client shell, not a
   assert.match(discoverySkipNote({ analysisStatus: 'blocked', checks: [] }, homepage), /could not be read/);
   assert.match(discoverySkipNote(noJs({}), { outcome: 'challenge', body: 'x' }), /could not be read/);
   assert.match(discoverySkipNote(noJs({}), { outcome: 'ok', body: '' }), /could not be read/);
+});
+
+// Cells of a lead or --manual CSV as they reach the file names of a run.
+const HOSTILE_CELLS = [
+  ['a path that climbs out', 'c.invalid:/../../../../escaped-by-cell'],
+  ['a bare climb', '../../../etc/cron.d/x'],
+  ['a climb with backslashes', '..\\..\\x'],
+  ['an absolute path', '/etc/cron.d/x'],
+  ['an absolute path after a colon', '[/tmp/x'],
+  ['control characters', 'evil\u001b[2J\r\n.example\u0000\u202e'],
+  ['only dots', '..'],
+  ['one dot', '.'],
+  ['a hidden file', '.ssh'],
+  ['nothing', ''],
+  ['only separators', '///'],
+  ['a very long name', `${'a'.repeat(5000)}.example`],
+  ['a long run of dots', `${'.'.repeat(5000)}x`],
+];
+
+test('paths: an ordinary domain is its own file name, so run folders keep their names', () => {
+  for (const domain of ['example.com', 'client.co.uk', 'xn--mnchen-3ya.de', 'a-b.example', '192.0.2.7']) {
+    assert.equal(siteSlug(domain), domain);
+  }
+  assert.equal(siteSlug('Example.COM'), 'example.com');
+  assert.equal(siteSlug('https://www.Example.com/work?x=1#y'), 'www.example.com');
+  assert.equal(siteSlug('http://user:pw@example.com:8080/'), 'example.com');
+});
+
+test('paths: a site name is letters, digits, dots and dashes, bounded, never empty, never dot-first', () => {
+  for (const [label, cell] of HOSTILE_CELLS) {
+    const slug = siteSlug(cell);
+    assert.match(slug, /^[a-z0-9][a-z0-9.-]{0,99}$/, `${label}: ${JSON.stringify(slug)}`);
+    assert.ok(!slug.includes('..'), `${label}: ${JSON.stringify(slug)}`);
+  }
+  assert.equal(siteSlug('c.invalid:/../../../../escaped-by-cell'), 'c.invalid-.-.-.-.-escaped-by-cell');
+  assert.equal(siteSlug('/etc/cron.d/x'), 'etc-cron.d-x');
+  assert.equal(siteSlug('evil\u001b[2J\r\n.example\u0000\u202e'), 'evil-2j-.example');
+  assert.equal(siteSlug('.ssh'), 'ssh');
+  for (const empty of ['', '.', '..', '///', '\u0000', null, undefined]) assert.equal(siteSlug(empty), 'site');
+  assert.equal(siteSlug(`${'a'.repeat(5000)}.example`).length, 100);
+
+  // 1 MiB of each: a slow trim here would hang the batch on one cell.
+  const started = performance.now();
+  for (const unit of ['.', '-', '/', '.-', 'a.', '\u0000']) siteSlug(`x${unit.repeat(1_048_576 / unit.length)}y`);
+  assert.ok(performance.now() - started < 5000, `${(performance.now() - started).toFixed(0)} ms`);
+});
+
+test('paths: a path outside the run folder is refused', () => {
+  const out = resolve('/tmp/run-out');
+  assert.equal(pathInside(out, 'a.example', 'agency.json'), `${out}${sep}a.example${sep}agency.json`);
+  assert.equal(pathInside(out, 'a', '..', 'b'), `${out}${sep}b`);
+  for (const segments of [['..'], ['../x'], ['a', '..', '..', 'x'], ['/etc/passwd'], ['a', '/abs'], ['../run-out-evil/x'], ['.'], ['']]) {
+    assert.throws(() => pathInside(out, ...segments), /outside/, JSON.stringify(segments));
+  }
+});
+
+test('paths: no cell of a lead or --manual CSV moves an output file out of --out', () => {
+  const out = resolve('/tmp/run-out');
+  for (const [label, agencyCell] of [['an ordinary agency', 'agency.example'], ...HOSTILE_CELLS]) {
+    const agencyDir = agencyDirPath(out, agencyCell);
+    assert.equal(dirname(agencyDir), out, label);
+    for (const [clientLabel, clientCell] of HOSTILE_CELLS) {
+      for (const suffix of ['.json', '.client-summary.txt']) {
+        const file = clientFilePath(agencyDir, clientCell, suffix);
+        assert.equal(dirname(file), `${agencyDir}${sep}clients`, `${label} / ${clientLabel}`);
+        assert.match(basename(file), /^[a-z0-9][a-z0-9.-]*$/, `${label} / ${clientLabel}`);
+        assert.ok(basename(file).endsWith(suffix));
+      }
+    }
+  }
+  assert.equal(clientFilePath(agencyDirPath(out, 'agency.example'), 'client.example', '.json'), `${out}${sep}agency.example${sep}clients${sep}client.example.json`);
+});
+
+test('paths: batch-audit.mjs and the resume reader name every site file through batch-paths', () => {
+  const here = dirname(fileURLToPath(import.meta.url));
+  for (const file of ['../scripts/batch-audit.mjs', '../scripts/lib/batch-summary.mjs']) {
+    const source = readFileSync(resolve(here, file), 'utf8');
+    // A join with a domain in it is a path a CSV cell chose.
+    assert.doesNotMatch(source, /\bjoin\([^)\n]*[dD]omain/, file);
+  }
+});
+
+const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const BUILT = ['packages/audit/dist/index.js', 'packages/core/dist/score/index.js'].every((file) => existsSync(resolve(repoRoot, file)));
+// eslint-disable-next-line no-control-regex -- matching control characters is the point
+const TERMINAL_CONTROLS = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u2028-\u202e\u2066-\u2069]/;
+
+/** A checker worker on loopback whose answers quote a hostile page; resolves with what score-panel.mjs printed. */
+function runScorePanelAgainstHostileWorker() {
+  const ESC = String.fromCharCode(27);
+  const evidence = JSON.parse(readFileSync(resolve(repoRoot, 'packages/core/test/fixtures/score/tagteamdesign.com.json'), 'utf8'));
+  // The form-labeling evidence quotes this id.
+  evidence.homepage.body = evidence.homepage.body.replaceAll('searchform-input', `searchform${ESC}[2J\u202e\u009b31m-input`);
+  const server = createServer((request, response) => {
+    const site = new URL(request.url, 'http://loopback').searchParams.get('url') ?? '';
+    if (site.includes('127.0.0.2')) {
+      response.writeHead(502, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({ error: { code: `bad${ESC}[31m`, message: 'gate\u202eway\r\nrun 9 started \u2028x' } }));
+      return;
+    }
+    response.writeHead(200, { 'content-type': 'application/json' });
+    response.end(JSON.stringify(evidence));
+  });
+  return new Promise((done, fail) => {
+    server.on('error', fail);
+    server.listen(0, '127.0.0.1', () => {
+      // Loopback sites: the collector refuses them before any request, so nothing leaves the machine.
+      const child = spawn(
+        process.execPath,
+        [
+          resolve(repoRoot, 'scripts/score-panel.mjs'),
+          ...['--runs', '1', '--interval', '0', '--sites', '127.0.0.1,127.0.0.2'],
+          ...['--fixtures', resolve(repoRoot, 'test/fixtures/score-panel')],
+          ...['--worker', `http://127.0.0.1:${server.address().port}`],
+        ],
+        { cwd: repoRoot }
+      );
+      let stdout = '';
+      let stderr = '';
+      child.stdout.on('data', (chunk) => (stdout += chunk));
+      child.stderr.on('data', (chunk) => (stderr += chunk));
+      child.on('error', fail);
+      child.on('close', (code) => {
+        server.close();
+        done({ code, stdout, stderr });
+      });
+    });
+  });
+}
+
+test(
+  'score-panel: page and worker text reaches the terminal with its control characters made visible',
+  { skip: BUILT ? false : 'needs packages/audit/dist and packages/core/dist (pnpm build)' },
+  async () => {
+    const { code, stdout, stderr } = await runScorePanelAgainstHostileWorker();
+    // False findings are the script's own exit condition: the panel contract lists none.
+    assert.equal(code, 1, stderr);
+    const lines = stdout.split('\n');
+    const finding = lines.find((line) => line.includes('FALSE FINDING ax.form-labeling'));
+    assert.ok(finding, stdout);
+    assert.ok(finding.includes('input #searchform\\x1b[2J\\u202e\\x9b31m-input'), finding);
+    const failed = lines.find((line) => line.includes('127.0.0.2 [worker] error 502'));
+    assert.ok(failed, stdout);
+    assert.ok(failed.includes('bad\\x1b[31m gate\\u202eway\\x0d\\x0arun 9 started \\u2028x'), failed);
+    // The worker's line break did not forge a line of the report.
+    assert.ok(!lines.some((line) => line.startsWith('run 9 started')), stdout);
+    for (const line of [...lines, ...stderr.split('\n')]) assert.doesNotMatch(line, TERMINAL_CONTROLS);
+  }
+);
+
+test('score-panel: every line it prints passes through the terminal sanitiser of the audit report', () => {
+  const source = readFileSync(resolve(repoRoot, 'scripts/score-panel.mjs'), 'utf8');
+  assert.match(source, /import \{[^}]*\bsanitizeForTerminal\b[^}]*\} from '\.\.\/packages\/audit\/dist\/index\.js';/);
+  assert.match(source, /const log = \(line\) => process\.stdout\.write\(`\$\{sanitizeForTerminal\(line\)\}\\n`\);/);
+  // Besides `log`, only usage() and the crash handler write, and the crash handler sanitises.
+  const writes = source.split('\n').filter((line) => /process\.std(?:out|err)(?:\)|\.write)/.test(line));
+  assert.equal(writes.filter((line) => !/sanitizeForTerminal|usage: node|score-panel: \$\{message\}/.test(line)).length, 0, writes.join('\n'));
 });

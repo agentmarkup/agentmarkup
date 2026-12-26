@@ -5,6 +5,8 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { clientFilePath } from './batch-paths.mjs';
+
 export const RESOURCE_KEYS = [
   'homepage',
   'homepageMarkdown',
@@ -76,7 +78,7 @@ export function readSavedAgency(agencyDir) {
   const discovery = readJson(join(agencyDir, 'discovery.json'));
   const clientJsons = [];
   for (const pick of discovery?.picked ?? []) {
-    const file = join(agencyDir, 'clients', `${pick.domain}.json`);
+    const file = clientFilePath(agencyDir, pick.domain, '.json');
     if (existsSync(file)) clientJsons.push(readJson(file));
   }
   return { agencyJson, discovery, clientJsons };

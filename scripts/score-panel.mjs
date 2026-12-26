@@ -22,7 +22,7 @@
 
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { collectSiteEvidence } from '../packages/audit/dist/index.js';
+import { collectSiteEvidence, sanitizeForTerminal } from '../packages/audit/dist/index.js';
 import { evaluateSiteChecks, getCheckDefinition, scoreChecks } from '../packages/core/dist/score/index.js';
 import { optionValue } from './lib/args.mjs';
 
@@ -177,7 +177,9 @@ async function main() {
   if (panel.length === 0) usage('no panel sites found');
   const sources = ['collector', ...(args.worker ? ['worker'] : [])];
   const results = [];
-  const log = (line) => process.stdout.write(`${line}\n`);
+  // Evidence and worker errors quote the audited site: the audit report's own
+  // sanitiser makes their control characters visible. The --out JSON keeps the raw text.
+  const log = (line) => process.stdout.write(`${sanitizeForTerminal(line)}\n`);
 
   log(`score-panel: ${panel.length} sites, ${args.runs} run(s), ${args.interval} s apart, sources ${sources.join(' + ')}`);
   for (let run = 1; run <= args.runs; run += 1) {
@@ -327,6 +329,7 @@ function percentile(values, p) {
 }
 
 main().catch((error) => {
-  process.stderr.write(`score-panel: ${error instanceof Error ? error.stack ?? error.message : String(error)}\n`);
+  const text = error instanceof Error ? error.stack ?? error.message : String(error);
+  process.stderr.write(`score-panel: ${text.split('\n').map(sanitizeForTerminal).join('\n')}\n`);
   process.exit(1);
 });

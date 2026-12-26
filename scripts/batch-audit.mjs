@@ -66,6 +66,7 @@ import {
   manualDiscoveryWithClaims,
   seedClientClaims,
 } from './lib/batch-discovery.mjs';
+import { agencyDirPath, clientFilePath, siteSlug } from './lib/batch-paths.mjs';
 import { readSavedAgency, siteStat, statsFromSaved, summarizeSites } from './lib/batch-summary.mjs';
 import { parseCsv, stringifyCsv } from './lib/csv.mjs';
 import { bullets, md, table } from './lib/markdown.mjs';
@@ -424,7 +425,9 @@ async function processAgency(row, context) {
     return { agencyDomain: row.website, error: 'invalid website URL', row: null };
   }
   const agencyDomain = agencyKeyFor(canonicalUrl);
-  const agencyDir = join(outDir, agencyDomain);
+  // Names on disk are slugs: a CSV cell never chooses a path (scripts/lib/batch-paths.mjs).
+  const agencyDir = agencyDirPath(outDir, agencyDomain);
+  const agencyKey = siteSlug(agencyDomain);
   if (args.resume && isFinishedAgency(outDir, agencyDomain)) {
     log(`skip ${agencyDomain} (resume)`);
     const saved = readSavedAgency(agencyDir);
@@ -437,7 +440,7 @@ async function processAgency(row, context) {
   log(`agency ${agencyDomain}: collecting ${canonicalUrl}`);
   const agencyRun = await collectAndScore(canonicalUrl, {
     ...collectOptions,
-    samplePageUrl: previous.pins.get(agencyDomain) ?? null,
+    samplePageUrl: previous.pins.get(agencyKey) ?? null,
   });
   log(`agency ${agencyDomain}: ${agencyRun.score.analysisStatus} score ${agencyRun.score.score ?? 'n/a'} in ${agencyRun.durationMs} ms`);
 
@@ -465,7 +468,7 @@ async function processAgency(row, context) {
 
   const clientRuns = [];
   for (const pick of discovery.picked) {
-    const key = `${agencyDomain}/${pick.domain}`;
+    const key = `${agencyKey}/${siteSlug(pick.domain)}`;
     log(`client ${pick.domain}: collecting ${pick.url}`);
     const run = await collectAndScore(pick.url, {
       ...collectOptions,
@@ -487,7 +490,7 @@ async function processAgency(row, context) {
     batch: { collectedAt, durationMs: agencyRun.durationMs, agencyDurationMs: durationMs, collectorVersion: COLLECTOR_VERSION },
   });
   for (const client of clientRuns) {
-    writeJson(join(agencyDir, 'clients', `${client.domain}.json`), {
+    writeJson(clientFilePath(agencyDir, client.domain, '.json'), {
       site: client.domain,
       agency: agencyDomain,
       pick: client.pick,
@@ -496,9 +499,9 @@ async function processAgency(row, context) {
       evidence: stripEvidenceBodies(client.run.evidence),
       batch: { collectedAt, durationMs: client.run.durationMs, collectorVersion: COLLECTOR_VERSION },
     });
-    const previousReport = previous.reports.get(`${agencyDomain}/${client.domain}`) ?? null;
+    const previousReport = previous.reports.get(`${agencyKey}/${siteSlug(client.domain)}`) ?? null;
     writeFileSync(
-      join(agencyDir, 'clients', `${client.domain}.client-summary.txt`),
+      clientFilePath(agencyDir, client.domain, '.client-summary.txt'),
       `${renderClientSummary(client.run.score, { siteName: client.domain, previous: previousReport })}\n`
     );
   }
@@ -562,7 +565,7 @@ function rowFromSaved(saved, agencyDomain) {
 
 /** An agency directory a previous run finished (summary.md and agency.json both written). */
 function isFinishedAgency(outDir, agencyDomain) {
-  const agencyDir = join(outDir, agencyDomain);
+  const agencyDir = agencyDirPath(outDir, agencyDomain);
   return existsSync(join(agencyDir, 'summary.md')) && existsSync(join(agencyDir, 'agency.json'));
 }
 
@@ -584,7 +587,7 @@ function initialClaims(rows, { args, outDir, manual }) {
   if (args.resume) {
     for (const agencyDomain of agencies) {
       if (!isFinishedAgency(outDir, agencyDomain)) continue;
-      resumedPicks.set(agencyDomain, readSavedAgency(join(outDir, agencyDomain)).discovery?.picked ?? []);
+      resumedPicks.set(agencyDomain, readSavedAgency(agencyDirPath(outDir, agencyDomain)).discovery?.picked ?? []);
     }
   }
   const { registry, manualClaims } = seedClientClaims(
@@ -663,7 +666,7 @@ async function main() {
       errors.push({ agency: result.agencyDomain, error: result.error });
       // A stored report (left by an earlier run) names its own catalog version.
       const domain = String(result.agencyDomain);
-      const stored = /^[a-z0-9.-]+$/i.test(domain) ? readSavedAgency(join(outDir, domain)).agencyJson : null;
+      const stored = /^[a-z0-9.-]+$/i.test(domain) ? readSavedAgency(agencyDirPath(outDir, domain)).agencyJson : null;
       const catalogVersion = stored?.score?.catalogVersion ?? SCORE_CATALOG_VERSION;
       indexRows.push([result.agencyDomain, '', '', 'error', '', '', '', '', '', '', '', '', '', 'true', '', '', '', startedAt, catalogVersion]);
       continue;
