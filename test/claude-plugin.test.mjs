@@ -263,8 +263,139 @@ test('nuxt and cli templates use the real APIs, not a plugin-style call', () => 
   assert.doesNotMatch(cli, /defineConfig|agentmarkup\(/);
 });
 
+test('plugin bundles exactly one MCP server, the pinned CLI', () => {
+  const file = join(pluginRoot, '.mcp.json');
+  assert.ok(existsSync(file), 'plugins/agentmarkup/.mcp.json is missing');
+  assert.ok(!lstatSync(file).isSymbolicLink(), '.mcp.json must be a real file');
+
+  const config = readJson('plugins/agentmarkup/.mcp.json');
+  assert.deepEqual(Object.keys(config), ['mcpServers'], '.mcp.json holds the mcpServers map and nothing else');
+  assert.deepEqual(Object.keys(config.mcpServers), ['agentmarkup']);
+
+  const server = config.mcpServers.agentmarkup;
+  // A stdio server and nothing more: no env, no cwd, no URL, no variable to expand.
+  assert.deepEqual(Object.keys(server).sort(), ['args', 'command']);
+  assert.equal(server.command, 'npx');
+  assert.ok(Array.isArray(server.args) && server.args.every((arg) => typeof arg === 'string'));
+
+  // One place declares the server. An inline entry in plugin.json would replace this one.
+  assert.equal(readJson('plugins/agentmarkup/.claude-plugin/plugin.json').mcpServers, undefined);
+});
+
+test('plugin MCP server pins the CLI version this repo is at', () => {
+  const { args } = readJson('plugins/agentmarkup/.mcp.json').mcpServers.agentmarkup;
+  const cli = readJson('packages/cli/package.json');
+  // An exact version, so a new release cannot change what an installed plugin runs.
+  assert.match(cli.version, /^\d+\.\d+\.\d+$/, 'packages/cli version is not a plain release version');
+  // A release that moves packages/cli without moving this pin fails here.
+  assert.deepEqual(args, ['-y', `${cli.name}@${cli.version}`, 'mcp'],
+    'move the pin in plugins/agentmarkup/.mcp.json together with packages/cli/package.json');
+  assert.equal(cli.name, '@agentmarkup/cli');
+  assert.equal(args.at(-1), 'mcp');
+  for (const arg of args) {
+    assert.ok(!/latest/i.test(arg), `"${arg}" must not use the latest tag`);
+    assert.doesNotMatch(arg, /[\^~*<>|]|\s/, `"${arg}" must not be a version range`);
+  }
+});
+
+test('every documented connector snippet pins the same CLI version', () => {
+  const { version } = readJson('packages/cli/package.json');
+  // Every file that shows a pinned "@agentmarkup/cli@<version>". A release moves them together.
+  const files = [
+    'plugins/agentmarkup/README.md',
+    'packages/cli/README.md',
+    'README.md',
+    'website/src/pages/Install.tsx',
+  ];
+  for (const file of files) {
+    const pins = [...readText(file).matchAll(/@agentmarkup\/cli@([^\s"'`,]+)/g)].map((m) => m[1]);
+    assert.ok(pins.length > 0, `${file} no longer shows a pinned @agentmarkup/cli version`);
+    for (const pin of pins) {
+      assert.equal(pin, version, `${file} pins @agentmarkup/cli@${pin}, packages/cli is at ${version}`);
+    }
+  }
+});
+
+test('the plugin README says the plugin starts the connector', () => {
+  // Enabling the plugin starts a process that downloads a package. People must be able to read that.
+  const readme = readText('plugins/agentmarkup/README.md');
+  const { args } = readJson('plugins/agentmarkup/.mcp.json').mcpServers.agentmarkup;
+  const command = `npx ${args.join(' ')}`;
+  assert.ok(readme.includes(command), 'README does not show the command the plugin runs');
+  for (const tool of ['check_site_files', 'generate_llms_txt', 'ai_crawler_robots_rules']) {
+    assert.ok(readme.includes(tool), `README never names ${tool}`);
+  }
+
+  // The approval plan is the skill's. The section that promises it names the one thing outside it.
+  const approval = readme.split('## It asks before it changes anything')[1]?.split('\n## ')[0] ?? '';
+  assert.match(approval, /connector/, 'the approval section does not name the connector as outside the plan');
+  assert.doesNotMatch(readme, /^Everything else stops for approval/m);
+
+  const pluginSection = readText('README.md').split('## Claude Code plugin')[1]?.split('\n## ')[0] ?? '';
+  assert.ok(pluginSection.includes(command), 'README.md does not show the command the plugin runs');
+  assert.match(pluginSection, /not part of the plan/);
+});
+
+test('the docs say what npx runs for a named version', () => {
+  // npx takes the version from the project when it is installed there, and downloads it otherwise.
+  const said = /installed in the project|from the project if the project already has it installed/;
+  for (const file of ['plugins/agentmarkup/README.md', 'packages/cli/README.md']) {
+    const text = readText(file);
+    assert.match(text, said, `${file} does not say that npx can run the copy in the project`);
+    assert.match(text, /npm registry your npm is set up for/, `${file} does not say where a download comes from`);
+    assert.doesNotMatch(text, /stays the same until you change the number|downloads that exact version/);
+  }
+  // The way to run a copy that does not depend on the project folder.
+  const { version } = readJson('packages/cli/package.json');
+  assert.ok(readText('packages/cli/README.md').includes(`npm install -g @agentmarkup/cli@${version}`));
+});
+
+test('the manifest lists the host the connector reaches', () => {
+  const manifest = readJson('plugins/agentmarkup/.claude-plugin/plugin.json');
+  // npx gets the CLI from the npm registry when the project does not have it.
+  assert.equal(readJson('plugins/agentmarkup/.mcp.json').mcpServers.agentmarkup.command, 'npx');
+  assert.deepEqual(manifest.network, { hosts: ['registry.npmjs.org'] });
+});
+
+test('the archive for ChatGPT and Codex has no connector and says so', () => {
+  // A new folder in the system's temp folder. It is left there: this test deletes nothing.
+  const dir = mkdtempSync(join(tmpdir(), 'am-archive-test-'));
+  {
+    const archive = join(dir, 'plugin.zip');
+    execFileSync(process.execPath, [join(repoRoot, 'scripts', 'build-openai-archive.mjs'), archive], { stdio: 'pipe' });
+    const unzip = (...args) => execFileSync('unzip', [...args, archive], { encoding: 'utf8' });
+
+    const listed = unzip('-Z1').split('\n').filter(Boolean);
+    assert.ok(listed.includes('README.md') && listed.includes('skills/agentmarkup/SKILL.md'));
+    assert.deepEqual(listed.filter((name) => /mcp\.json$/.test(name)), [], 'the archive holds an MCP config');
+
+    const manifest = JSON.parse(execFileSync('unzip', ['-p', archive, '.claude-plugin/plugin.json'], { encoding: 'utf8' }));
+    assert.equal(manifest.network, undefined, 'the archive lists hosts for a connector it does not have');
+    assert.equal(manifest.mcpServers, undefined);
+    assert.equal(typeof manifest.interface?.shortDescription, 'string');
+
+    // The README is the same file as in Claude Code, so it has to be true in both places.
+    const readme = execFileSync('unzip', ['-p', archive, 'README.md'], { encoding: 'utf8' });
+    assert.equal(readme, readText('plugins/agentmarkup/README.md'));
+    assert.match(readme, /In Claude Code, from version 0\.4\.0, the plugin also starts a local connector/);
+    assert.match(readme, /The package for ChatGPT and Codex does not include the connector\./);
+    assert.doesNotMatch(readme, /the plugin also bundles a local connector/);
+  }
+});
+
+test('skill names the connector tools and keeps the CLI as the way to generate', () => {
+  for (const file of [join(SOURCE, 'SKILL.md'), join(DEST, 'SKILL.md')]) {
+    const text = readFileSync(file, 'utf8');
+    for (const tool of ['check_site_files', 'generate_llms_txt', 'ai_crawler_robots_rules']) {
+      assert.ok(text.includes(tool), `${file} never names ${tool}`);
+    }
+    assert.match(text, /never write files/i);
+  }
+});
+
 test('plugin ships no excluded surface', () => {
-  const forbidden = ['.mcp.json', '.lsp.json', 'hooks.json', 'settings.json', '_worker.js'];
+  // .mcp.json is allowed since plugin 0.4.0; the tests above pin what it may hold.
+  const forbidden = ['.lsp.json', 'hooks.json', 'settings.json', '_worker.js'];
   for (const file of listFiles(pluginRoot)) {
     const base = file.split('/').pop();
     assert.ok(!forbidden.includes(base), `plugin must not ship ${file}`);

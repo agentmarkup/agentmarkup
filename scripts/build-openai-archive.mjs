@@ -10,7 +10,9 @@
 // ignores it at load time." Harmless at runtime, but it fails a strict validate.
 //
 // So the committed manifest stays Claude-clean and the field is injected here, into the
-// archive only. Everything else in the archive is a byte-for-byte copy of the plugin.
+// archive only. Everything else in the archive is a byte-for-byte copy of the plugin, except
+// .mcp.json, which is left out (see the copy step below), and the manifest's `network` field,
+// which lists what that connector reaches and so goes with it.
 
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -82,7 +84,9 @@ for (const src of Object.values(ICON_SOURCES)) {
 const staging = mkdtempSync(join(tmpdir(), 'am-openai-'));
 try {
   const root = join(staging, 'plugin');
-  cpSync(pluginDir, root, { recursive: true, dereference: true });
+  // .mcp.json stays out: OpenAI's plugin docs name a root mcp.json with a transport type, and show no stdio example.
+  const claudeMcpFile = join(pluginDir, '.mcp.json');
+  cpSync(pluginDir, root, { recursive: true, dereference: true, filter: (src) => src !== claudeMcpFile });
 
   // Drop OS junk so it never reaches the archive.
   for (const junk of ['.DS_Store', 'Thumbs.db']) {
@@ -97,12 +101,15 @@ try {
   const manifestPath = join(root, '.claude-plugin', 'plugin.json');
   const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
   manifest.interface = { ...(manifest.interface ?? {}), ...INTERFACE };
+  // The hosts are the ones the connector reaches. This archive has no connector.
+  delete manifest.network;
   writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
 
   rmSync(outFile, { force: true });
   execFileSync('zip', ['-qr', outFile, '.'], { cwd: root });
 
   const listed = execFileSync('unzip', ['-l', outFile], { encoding: 'utf8' });
+  if (listed.includes('.mcp.json')) throw new Error('Archive must not hold .mcp.json');
   for (const required of ['.claude-plugin/plugin.json', 'skills/agentmarkup/SKILL.md', 'assets/icon.png', 'assets/logo.png']) {
     if (!listed.includes(required)) throw new Error(`Archive is missing ${required}`);
   }
