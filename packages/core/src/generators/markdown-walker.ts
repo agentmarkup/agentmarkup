@@ -1,9 +1,10 @@
 // Turns a range of page HTML into Markdown: one forward scan feeds an explicit stack of
 // open elements, so nothing here recurses and no input makes a step more than linear.
-import { scanHtml } from '../html-tokens.js';
+import { scanHtml, type HtmlSink } from '../html-tokens.js';
 import { ElementStack, HEADINGS, TABLE_PART_LEVEL, type Attributes, type OpenElement, type PageFacts } from './markdown-elements.js';
 import {
   codeSpan, decodeReferences, escapeCellPipes, fencedBlock, hasEncodedLineBreak, hasEncodedPipe, linkDestination,
+  literalText,
 } from './markdown-text.js';
 import { BlockWriter, InlineBuffer } from './markdown-writer.js';
 
@@ -64,7 +65,7 @@ function isSection(name: string): name is TableSection {
   return name === 'thead' || name === 'tbody' || name === 'tfoot';
 }
 
-function scanInto(html: string, stack: ElementStack<OpenElement>, text: (start: number, end: number) => void): void {
+function scanInto(html: string, stack: ElementStack<OpenElement>, text: HtmlSink['text']): void {
   scanHtml(html, {
     text,
     open: (name, attrs, selfClosing, start) => stack.open(name, attrs, selfClosing, start),
@@ -141,23 +142,26 @@ class MarkdownRenderer extends ElementStack<Frame> {
     return { name, start, role: 'none', capture: null, table: null };
   }
 
-  text(start: number, end: number): void {
+  /** `literal`: shown as written (`<xmp>`), so no reference in it is decoded. */
+  text(start: number, end: number, literal = false): void {
     if (this.skipping) {
       return;
     }
     const raw = this.html.slice(start, end);
     const capture = this.capture();
+    const isCode = capture !== null && !('buffer' in capture);
+    const text = literal ? literalText(raw) : decodeReferences(raw, isCode ? 'literal' : 'text');
     if (!capture) {
-      const lines = decodeReferences(raw, 'text').split('\n');
+      const lines = text.split('\n');
       this.writer.text(lines[0]);
       for (let i = 1; i < lines.length; i += 1) {
         this.writer.lineBreak();
         this.writer.text(lines[i]);
       }
     } else if ('buffer' in capture) {
-      capture.buffer.text(decodeReferences(raw, 'text'));
+      capture.buffer.text(text);
     } else {
-      capture.code += decodeReferences(raw, 'literal');
+      capture.code += text;
     }
   }
 
@@ -575,6 +579,6 @@ export function renderMarkdown(page: string, range: Range, skipLayout: boolean, 
   const finder = new LayoutTableFinder(skipLayout, rangeFacts);
   scanInto(html, finder, () => {});
   const renderer = new MarkdownRenderer(html, skipLayout, rangeFacts, finder.found);
-  scanInto(html, renderer, (start, end) => renderer.text(start, end));
+  scanInto(html, renderer, (start, end, literal) => renderer.text(start, end, literal));
   return renderer.writer.result();
 }

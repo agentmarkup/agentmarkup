@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { generatePageMarkdown } from '../src/generators/markdown.js';
+import { expectLinear } from './helpers/linear.js';
 
 const main = (inner: string) => `<html><head><title>t</title></head><body><main>${inner}</main></body></html>`;
 const repeat = (unit: string, tail = '') => (size: number) =>
@@ -114,6 +115,19 @@ describe('generatePageMarkdown in linear time', () => {
       expect(time(SHAPES[name](5_000_000))).toBeLessThan(10_000);
     }
   );
+
+  // Text that is shown as written: every character of it reaches the escaper.
+  it.each<[string, (size: number) => string]>([
+    ['openers', repeat('<xmp>')],
+    ['pairs', repeat('<xmp>x</xmp>')],
+    ['closing tags of longer names', (size) => main(`<xmp>${'</xmpx'.repeat(size / 6)}`)],
+    ['references', (size) => main(`<xmp>${'&amp;lt;'.repeat(size / 8)}</xmp>`)],
+    ['tags', (size) => main(`<xmp>${'<b aria-hidden="true">'.repeat(size / 22)}</xmp>`)],
+    ['lines', (size) => main(`<xmp>${'`\n'.repeat(size / 2)}</xmp>`)],
+    ['one in a cell', (size) => main(`<table><tr><td><xmp>${'|\\'.repeat(size / 2)}</xmp><td>b</table>`)],
+  ])('linear time: xmp %s', (_, make) => {
+    expectLinear(make, (html) => generatePageMarkdown({ html }));
+  });
 
   it('deep nesting does not overflow the stack', { timeout: 60_000 }, () => {
     expect(generatePageMarkdown({ html: SHAPES['nested divs'](11_000_000) })).toContain('x');

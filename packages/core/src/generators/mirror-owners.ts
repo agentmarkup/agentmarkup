@@ -31,7 +31,7 @@ export function findMirrorOwners<T extends MirrorFile>(siteUrl: string, files: r
         a.otherCase - b.otherCase ||
         a.escapes - b.escapes ||
         a.entry.file.length - b.entry.file.length ||
-        (a.entry.file < b.entry.file ? -1 : 1)
+        (a.entry.file < b.entry.file ? -1 : Number(a.entry.file > b.entry.file))
     );
   const ownerByUrl = new Map<string, T>();
   const owners = new Map<T, T>();

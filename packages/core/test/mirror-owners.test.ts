@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { findMirrorOwners } from '../src/generators/mirror-owners.js';
 import { normalizePagePath } from '../src/html.js';
 
@@ -54,5 +54,19 @@ describe('findMirrorOwners', () => {
     expect(losers('docs/index.html', 'docs/%2569ndex.html', 'docs%252Ehtml.html')).toEqual({});
     expect(losers('x.html', 'x%3F.html', 'x%23.html', 'x%3Fy.html', 'a/b.html', 'a%5Cb.html')).toEqual({});
     expect(losers('100%.html', '100.html', '100%/index%.html')).toEqual({});
+  });
+
+  it('CORE-DUPURL: two entries of one name are equal in the order, and the first one given keeps the URL', () => {
+    const pages = Array.from({ length: 100 }, () => ({ file: 'a.html', pagePath: '/a' }));
+    // V8 keeps the order of entries that a comparator calls unequal both ways; the specification leaves it open.
+    const sort = vi.spyOn(Array.prototype, 'sort');
+    const owners = findMirrorOwners('https://example.com/', pages);
+    const compare = sort.mock.calls[0][0] as (a: unknown, b: unknown) => number;
+    const ranked = sort.mock.contexts[0] as unknown[];
+    sort.mockRestore();
+
+    expect([compare(ranked[0], ranked[1]), compare(ranked[1], ranked[0]), compare(ranked[0], ranked[0])]).toEqual([0, 0, 0]);
+    expect(owners.size).toBe(99);
+    expect([...owners.values()].every((owner) => owner === pages[0])).toBe(true);
   });
 });

@@ -100,6 +100,14 @@ export function decodeReferences(source: string, mode: DecodeMode): string {
   });
 }
 
+/**
+ * Page text that a browser shows as written (`<xmp>`): nothing is decoded, so the escaper
+ * sees every `&`. Only the stand-in for a passed `&` is taken out, as `decodeReferences` does.
+ */
+export function literalText(source: string): string {
+  return source.includes(PASSED_AMPERSAND) ? source.replaceAll(PASSED_AMPERSAND, '\ufffd') : source;
+}
+
 /** As lenient as any decoder: a reference of any length, in any case, with or without its `;`. */
 const LENIENT_REFERENCE_RE = /&(?:#x([0-9a-f]+)|#([0-9]+)|([a-z]+));?/gi;
 
@@ -237,18 +245,21 @@ export function encodeUrl(url: string): string {
     .replaceAll(PASSED_AMPERSAND, '&');
 }
 
+const SCRIPT_URL_RE = /^(?:javascript|vbscript|data):/i;
+
 /** The destination for a raw `href` value; empty when the link must keep only its label. */
 export function linkDestination(rawHref: string): string {
   const url = trimUrl(decodeReferences(rawHref, 'url'));
   let reading = url;
   for (let round = 0; round < 3; round += 1) {
-    if (/^(?:javascript|vbscript|data):/i.test(reading)) {
+    if (SCRIPT_URL_RE.test(reading)) {
       return '';
     }
     // `javascript&amp;colon;` is a script URL for a reader that decodes again.
     reading = trimUrl(decodeAgain(reading));
   }
-  return encodeUrl(url);
+  // What the last decode gave is read as well.
+  return SCRIPT_URL_RE.test(reading) ? '' : encodeUrl(url);
 }
 
 /** As browsers do: `java&#9;script:` is a script URL. */

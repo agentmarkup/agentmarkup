@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { LINEAR_SIZES, expectLinear } from './linear.js';
+import { LINEAR_SIZES, expectLinear, expectLinearAsync } from './linear.js';
 
 const LARGEST = LINEAR_SIZES[LINEAR_SIZES.length - 1];
 
@@ -125,5 +125,60 @@ describe('expectLinear on a virtual clock', () => {
   it('HELPER-LINEAR: steps too fast to measure are not judged', () => {
     const work = virtual((size) => 0.01 * (size / LINEAR_SIZES[0]) ** 2);
     expect(() => expectLinear(identity, work.run, LINEAR_SIZES, { now: work.now })).not.toThrow();
+  });
+});
+
+describe('expectLinearAsync on a virtual clock', () => {
+  /** Awaited work on the virtual clock. */
+  function awaited(cost: (size: number, call: number) => number) {
+    const work = virtual(cost);
+    // The time passes after an await, so a helper that stopped awaiting the work would see none of it.
+    const run = async (size: number) => {
+      await Promise.resolve();
+      work.run(size);
+    };
+    return { ...work, make: async (size: number) => size, run };
+  }
+
+  it('HELPER-LINEAR: awaited linear work passes, also slower than the old fixed budget of 2,000 ms', async () => {
+    const work = awaited((size) => (size / LARGEST) * 2400);
+    await expect(expectLinearAsync(work.make, work.run, LINEAR_SIZES, { now: work.now })).resolves.toBeUndefined();
+    expect(work.seen).toEqual(LINEAR_SIZES);
+  });
+
+  it('HELPER-LINEAR: awaited quadratic work fails although no run takes 2,000 ms', async () => {
+    // 4, 16, 64, 256 ms. At the three sizes of the old check, 16 K to 256 K, it took 1, 16 and 256 ms and passed.
+    const costs: number[] = [];
+    const work = awaited((size) => costs[costs.push((size / 16_384) ** 2) - 1]);
+    await expect(expectLinearAsync(work.make, work.run, LINEAR_SIZES, { now: work.now })).rejects.toThrow(
+      /superlinear: 256 ms at size 262144 after 16 ms at size 65536 \(limit 181 ms\)/
+    );
+    expect(Math.max(...costs)).toBeLessThan(2000);
+    expect(Math.max(...work.seen)).toBe(262_144);
+
+    const old = awaited((size) => (size / 16_384) ** 2);
+    await expect(expectLinearAsync(old.make, old.run, [16_384, 65_536, 262_144], { now: old.now })).rejects.toThrow(
+      /superlinear: 256 ms at size 262144 after 16 ms at size 65536/
+    );
+  });
+
+  it('HELPER-LINEAR: the input is made again for every run, and making it is not timed', async () => {
+    let clock = 0;
+    const made: number[] = [];
+    const seen: number[] = [];
+    // A minute for each input: over every ceiling, had it been timed.
+    const make = async (size: number) => {
+      made.push(size);
+      clock += 60_000;
+      return size;
+    };
+    // The fourth run, the first at 262144, takes five times its share, so two sizes are timed again.
+    const run = async (size: number) => {
+      seen.push(size);
+      clock += (size / LARGEST) * 500 * (seen.length === 4 ? 5 : 1);
+    };
+    await expect(expectLinearAsync(make, run, LINEAR_SIZES, { now: () => clock })).resolves.toBeUndefined();
+    expect(made).toEqual(seen);
+    expect(seen).toEqual([32_768, 65_536, 131_072, 262_144, 65_536, 262_144, 65_536, 262_144, 524_288, LARGEST]);
   });
 });

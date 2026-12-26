@@ -7,17 +7,19 @@ const VOID_ELEMENTS = new Set([
   'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr',
 ]);
 /** Content is neither markup nor visible text: dropped up to the closing tag. */
-const RAW_TEXT_ELEMENTS = new Set(['script', 'style', 'iframe', 'xmp', 'noembed', 'noframes']);
+const RAW_TEXT_ELEMENTS = new Set(['script', 'style', 'iframe', 'noembed', 'noframes']);
 /** Content is text with character references but without tags. */
 const ESCAPABLE_RAW_TEXT_ELEMENTS = new Set(['textarea', 'title']);
+/** Content is visible text exactly as written: a browser reads neither tags nor character references in it. */
+const LITERAL_TEXT_ELEMENT = 'xmp';
 
 /**
  * Every attribute this package or `@agentmarkup/audit` reads from a tag. They are kept
  * wherever they stand: a reader of a new one has to add it here.
  */
 const READ_ATTRIBUTES = new Set([
-  'alt', 'aria-hidden', 'aria-label', 'aria-labelledby', 'class', 'colspan', 'content', 'for', 'hidden', 'href',
-  'http-equiv', 'id', 'lang', 'name', 'onclick', 'property', 'rel', 'role', 'target', 'title', 'type', 'value',
+  'alt', 'aria-hidden', 'aria-label', 'aria-labelledby', 'class', 'colspan', 'content', 'encoding', 'for', 'hidden',
+  'href', 'http-equiv', 'id', 'lang', 'name', 'onclick', 'property', 'rel', 'role', 'target', 'title', 'type', 'value',
 ]);
 /** How many others a tag keeps. Objects with 100,000s of keys take more than linear time to fill. */
 const MAX_OTHER_ATTRIBUTES = 256;
@@ -149,7 +151,8 @@ export function readTag(html: string, lt: number, strayQuotes = false): RawTag |
 }
 
 export interface HtmlSink {
-  text(start: number, end: number): void;
+  /** `literal`: the content of an `<xmp>`, which the sink must not decode. */
+  text(start: number, end: number, literal?: boolean): void;
   /** `attrs` values are raw: the sink decodes the ones it reads. */
   open(name: string, attrs: Record<string, string>, selfClosing: boolean, start: number, end: number): void;
   close(name: string, start: number, end: number): void;
@@ -210,7 +213,8 @@ export function scanHtml(html: string, sink: HtmlSink): void {
     }
     sink.open(name, tag.attrs, tag.selfClosing, lt, tag.end);
 
-    const isText = ESCAPABLE_RAW_TEXT_ELEMENTS.has(name);
+    const isLiteral = name === LITERAL_TEXT_ELEMENT;
+    const isText = isLiteral || ESCAPABLE_RAW_TEXT_ELEMENTS.has(name);
     if (!isText && !RAW_TEXT_ELEMENTS.has(name)) {
       continue;
     }
@@ -225,8 +229,10 @@ export function scanHtml(html: string, sink: HtmlSink): void {
       closeAt = lower.indexOf(needle, closeAt + needle.length);
     }
     const contentEnd = closeAt === -1 ? length : closeAt;
-    if (isText && contentEnd > tag.end) {
-      sink.text(tag.end, contentEnd);
+    // Inside svg and math an xmp is a foreign element whose content a browser reads as
+    // markup, hidden elements included, so it is dropped there and not shown as text.
+    if (isText && contentEnd > tag.end && !(isLiteral && foreignDepth > 0)) {
+      sink.text(tag.end, contentEnd, isLiteral);
     }
     i = textStart = contentEnd;
   }

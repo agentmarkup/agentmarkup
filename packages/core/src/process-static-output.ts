@@ -154,6 +154,8 @@ export async function checkStaticOutputWithoutConfig(
   const validationResults: ValidationResult[] = [];
   let jsonLdPages = 0;
   let markdownPages = 0;
+  // docs.html and docs/index.html share docs.md, which is one mirror with one set of findings.
+  const mirrorsRead = new Set<string>();
 
   for (const htmlFile of htmlFiles) {
     const relativeHtmlPath = relative(outDir, htmlFile).split(sep).join('/');
@@ -173,6 +175,8 @@ export async function checkStaticOutputWithoutConfig(
       relativeHtmlPath.replace(/\.html$/, '.md'),
     ]);
     for (const mirror of mirrors) {
+      if (mirrorsRead.has(mirror)) continue;
+      mirrorsRead.add(mirror);
       const markdown = await readTextFileIfExists(join(outDir, mirror));
       if (markdown === null) continue;
       markdownPages += 1;
@@ -354,13 +358,18 @@ async function runGenerate(
 
     if (wantsMirror && owner) {
       validationResults.push(mirrorOwnerWarning(relativeHtmlPath, owner));
-    } else if (pathIssue) {
+    } else if (pathIssue === 'unaddressable') {
       validationResults.push(mirrorPathWarning(pathIssue, relativeHtmlPath, markdownPath));
     }
     if (wantsMirror && !owner && pathIssue !== 'unaddressable') {
       existing = config.markdownPages?.replaceExisting ? null : await readAsset(markdownFileName);
       markdown = existing || generatePageMarkdown(page);
-      if (!markdown) validationResults.push(missingMirrorWarning(pagePath));
+      if (!markdown) {
+        validationResults.push(missingMirrorWarning(pagePath));
+      } else if (pathIssue) {
+        // Only a mirror that exists has a rule to leave out.
+        validationResults.push(mirrorPathWarning(pathIssue, relativeHtmlPath, markdownPath));
+      }
     }
 
     if (!config.validation?.disabled) {
@@ -692,10 +701,10 @@ async function runCheck(
         continue;
       }
       const pathIssue = mirrorPathIssue(relativeHtmlPath, markdownPath);
-      if (pathIssue) {
+      if (pathIssue === 'unaddressable') {
         validationResults.push(mirrorPathWarning(pathIssue, relativeHtmlPath, markdownPath));
+        continue;
       }
-      if (pathIssue === 'unaddressable') continue;
 
       const existingMarkdown = await readTextFileIfExists(
         join(outDir, markdownFileName)
@@ -703,6 +712,10 @@ async function runCheck(
       if (existingMarkdown === null && isPageTooLong(html)) {
         validationResults.push(missingMirrorWarning(pagePath));
         continue;
+      }
+      if (pathIssue && existingMarkdown !== null) {
+        // Only a mirror that exists has a rule to leave out.
+        validationResults.push(mirrorPathWarning(pathIssue, relativeHtmlPath, markdownPath));
       }
 
       validationResults.push(...validateMarkdownAlternateLink(html, pagePath, basePath));

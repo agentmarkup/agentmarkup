@@ -53,6 +53,41 @@ describe('pages without a mirror', () => {
     expect(checked.validationResults.filter(({ message }) => message.includes('is missing from'))).toEqual([]);
   });
 
+  it('CORE-HEADERS-PATH: a page without a mirror is not warned about the _headers rule of one', async () => {
+    const root = await site({
+      'index.html': small,
+      'long*.html': long,
+      'short:x.html': small,
+      'kept*.html': long,
+      'kept*.md': '# Kept\n\nHand-written mirror with enough text to count as content.\n',
+    });
+    const kinds: Array<[string, RegExp]> = [
+      ['no rule', /gets no canonical Link rule/],
+      ['no mirror', /longer than 16 Mi characters/],
+      ['missing', /markdown mirror \S+ is missing/],
+    ];
+    const mirrorFindings = (results: Array<{ message: string; path?: string }>) =>
+      results
+        .flatMap(({ message: text, path }) =>
+          kinds.filter(([, pattern]) => pattern.test(text)).map(([kind]) => `${kind}: ${path ?? text.split(' ')[3]}`)
+        )
+        .sort();
+    const generated = ['no mirror: /long*', 'no rule: /kept*.html', 'no rule: /short:x.html'];
+
+    // Before anything is written, the short page has no mirror yet and so no rule to leave out.
+    const before = await processStaticOutput(config, { outDir: root, mode: 'check' });
+    expect(mirrorFindings(before.validationResults)).toEqual([
+      'missing: /index.md', 'missing: /short:x.md', 'no mirror: /long*', 'no rule: /kept*.html',
+    ]);
+
+    const result = await processStaticOutput(config, { outDir: root, mode: 'generate' });
+    expect(mirrorFindings(result.validationResults)).toEqual(generated);
+    expect((await readdir(root)).filter((file) => file.endsWith('.md')).sort()).toEqual(['index.md', 'kept*.md', 'short:x.md']);
+
+    const checked = await processStaticOutput(config, { outDir: root, mode: 'check' });
+    expect(mirrorFindings(checked.validationResults)).toEqual(generated);
+  });
+
   it('a page over the length limit keeps a mirror written by hand', async () => {
     const root = await site({ 'long.html': long, 'long.md': '# Long\n\nHand-written mirror.\n' });
     const result = await processStaticOutput(config, { outDir: root, mode: 'generate' });
@@ -140,6 +175,24 @@ describe('checkStaticOutputWithoutConfig', () => {
     const result = await checkStaticOutputWithoutConfig(join(root, 'out'));
     expect(result.warningCount).toBe(3);
     expect(result.errorCount).toBe(0);
+  });
+
+  it('reads a mirror that two page files share once', async () => {
+    const text = '<body>Enough text on this page to count as useful content for a reader.</body>';
+    const root = await site({ 'docs.html': text, 'docs/index.html': text, 'docs.md': '# Docs\n' });
+    const result = await checkStaticOutputWithoutConfig(root);
+    expect(result.markdownPages).toBe(1);
+    expect(result.validationResults.filter(({ message }) => message.startsWith('Markdown mirror'))).toEqual([
+      {
+        severity: 'warning',
+        message: 'Markdown mirror has very little useful body content beyond title and metadata',
+        path: '/docs',
+      },
+    ]);
+
+    // A mirror of its own for each file is still two.
+    await writeFile(join(root, 'docs/index.md'), '# Docs\n', 'utf8');
+    expect((await checkStaticOutputWithoutConfig(root)).markdownPages).toBe(2);
   });
 });
 

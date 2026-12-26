@@ -435,9 +435,14 @@ describe('aria-hidden nested content and other removed elements', () => {
     expect(convert(`<p>a</p><div ${others} aria-hidden="true"><b>secret</b></div><p>b</p>`)).toBe(lines('a', '', 'b'));
     expect(convert(`<p><a ${others} href="/own" href="/second">l</a></p>`)).toBe('[l](/own)\n');
     expect(convert(`<pre><code ${others} class="language-js">x</code></pre>`)).toBe(lines('```js', 'x', '```'));
+    // The cell in the annotation is an HTML one, which ends the hidden cell around it.
+    const annotation = `<math><annotation-xml ${others} encoding="text/html"><td>shown</td></annotation-xml></math>`;
+    expect(convert(`<table><tr><td aria-hidden="true">secret${annotation}</td><td>b</td></tr></table>`)).toBe(
+      lines('| shown | b |', '| --- | --- |')
+    );
     const read = [
-      'alt', 'aria-hidden', 'aria-label', 'aria-labelledby', 'class', 'colspan', 'content', 'for', 'hidden', 'href',
-      'http-equiv', 'id', 'lang', 'name', 'onclick', 'property', 'rel', 'role', 'target', 'title', 'type', 'value',
+      'alt', 'aria-hidden', 'aria-label', 'aria-labelledby', 'class', 'colspan', 'content', 'encoding', 'for', 'hidden',
+      'href', 'http-equiv', 'id', 'lang', 'name', 'onclick', 'property', 'rel', 'role', 'target', 'title', 'type', 'value',
     ];
     const [token] = tokenizeTags(`<input ${others} ${read.map((name) => `${name}="1" ${name}="2"`).join(' ')}>`);
     expect(read.filter((name) => token.attrs[name] !== '1')).toEqual([]);
@@ -669,6 +674,91 @@ describe('aria-hidden nested content and other removed elements', () => {
   });
 });
 
+describe('xmp content is page text as written', () => {
+  it('XMP: plain text reaches the mirror', () => {
+    expect(convert('<xmp>Example text</xmp>')).toBe('Example text\n');
+    expect(convert('<p>a</p><XMP>Example\ntext</XMP ><p>b</p>')).toBe(lines('a', '', ' Example', 'text', '', 'b'));
+  });
+
+  it('XMP: tags and references inside are shown as written and never become markup', () => {
+    expect(convert(`<p>a</p><xmp>${LITERAL_IMG} <b>x</b> ${IMG} &amp;lt; [l](javascript:alert(1)) \`c\`</xmp><p>b</p>`)).toBe(
+      lines(
+        'a',
+        '',
+        ` ${IMG_TEXT} \\<b>x\\</b> \\&lt;img src=x onerror=alert(1)\\&gt; \\&amp;lt; \\[l\\](javascript:alert(1)) \\\`c\\\``,
+        '',
+        'b'
+      )
+    );
+    // No tag inside opens or hides anything.
+    expect(convert('<xmp><div aria-hidden="true"><script></xmp><p>b</p>')).toBe(
+      lines('\\<div aria-hidden="true">\\<script>', '', 'b')
+    );
+    // Only its own closing tag ends it.
+    expect(convert('<xmp>a</xmpx>b</xmp>c')).toBe('a\\</xmpx>b c\n');
+  });
+
+  it('XMP: the stand-in for a passed ampersand cannot be typed on the page', () => {
+    expect(convert('<xmp>\ufffflt;img src=x&gt;</xmp>')).toBe('\ufffdlt;img src=x\\&gt;\n');
+  });
+
+  it('XMP: an unclosed one shows the rest of the page as text', () => {
+    expect(page('<body><main><p>a</p><xmp>b <i aria-hidden="true">c</i></main><footer>d</footer></body>')).toBe(
+      lines('a', '', ' b \\<i aria-hidden="true">c\\</i>\\</main>\\<footer>d\\</footer>\\</body>')
+    );
+  });
+
+  it('XMP: a hidden one stays out, and so does one inside a hidden element', () => {
+    expect(convert('<p>a</p><xmp aria-hidden="true">secret</xmp><div aria-hidden="true"><xmp>secret</xmp></div><p>b</p>')).toBe(
+      lines('a', '', 'b')
+    );
+    expect(convert('<p>a</p><div aria-hidden="true"><xmp>secret</div><p>secret</p>')).toBe('a\n');
+  });
+
+  it('XMP: inside math it is a MathML element, so its content stays out as before', () => {
+    // A browser parses the content as markup there, and the hidden element in it is really hidden.
+    expect(convert('<p>a</p><math><xmp><span aria-hidden="true">secret</span></xmp></math><p>b</p>')).toBe(lines('a', '', 'b'));
+    expect(convert('<p>a</p><math><mi>x</mi><xmp><div aria-hidden="true">secret</div></xmp></math><p>b</p>')).toBe(
+      lines('a', '', ' x', '', 'b')
+    );
+    expect(convert('<p>a</p><svg><xmp><span aria-hidden="true">secret</span></xmp></svg><p>b</p>')).toBe(lines('a', '', 'b'));
+    // After the foreign element it is an HTML one again.
+    expect(convert('<math><mi>x</mi></math><xmp><b>y</b></xmp>')).toBe('x \\<b>y\\</b>\n');
+  });
+
+  it('XMP: inside code its references stay as written', () => {
+    expect(convert(`<pre><xmp>${IMG}</xmp></pre>`)).toBe(lines('```', IMG, '```'));
+  });
+
+  it('XMP: no live markup outside code on 4,000 composed pages', () => {
+    const pieces = [
+      '<xmp>', '<xmp>', '</xmp>', '<img src=x onerror=alert(1)>', '<script>', '</script>', '<!--', '&lt;', '&gt;', '&amp;',
+      '&#60;', '&lt', 'lt;', '&', '\uffff', '`', '``', '~~~', '\\', '|', '--- | ---', '[', '](', '!', '\n', '&#10;', 'x', ' ',
+      '&bsol;', '&grave;', '<br>', '<p>', '</p>', '<code>', '</code>', '<pre>', '</pre>', '<strong>', '<li>', '<blockquote>',
+      '</blockquote>', '<h2>', '</h2>', '<a href="x)">', '</a>', '<table><tr><td>', '<td>', '</table>', '<div aria-hidden="true">',
+    ];
+    let state = 20261226;
+    const random = () => {
+      state = (Math.imul(state, 1103515245) + 12345) >>> 0;
+      return (state >>> 8) / 16777216;
+    };
+    let shown = 0;
+    for (let run = 0; run < 4000; run += 1) {
+      const count = 1 + Math.floor(random() * 20);
+      const html = Array.from({ length: count }, () => pieces[Math.floor(random() * pieces.length)]).join('');
+      const markdown = convert(html);
+      const message = JSON.stringify({ html, markdown });
+      const { text, unclosedFence } = outsideCode(markdown);
+      expect(unclosedFence, message).toBe(false);
+      expect(/[<`\uffff]/.test(text), message).toBe(false);
+      expect(/&(?:#|lt|gt|amp)/i.test(text), message).toBe(false);
+      shown += Number(markdown.includes('\\<img src=x onerror=alert(1)>'));
+    }
+    // The pages do reach the text of an xmp: no other piece gives this text.
+    expect(shown).toBeGreaterThan(100);
+  });
+});
+
 describe('link destination', () => {
   it.each([
     ['a closing parenthesis', '"/a)b"', '/a%29b'],
@@ -697,7 +787,9 @@ describe('link destination', () => {
 
   it.each(['javascript:alert(1)', ' JavaScript:alert(1)', 'java&#9;script:alert(1)', 'vbscript:x', 'data:text/html,x', 'javascript&colon;x',
     // Script URLs only for a reader that decodes references once more.
-    'javascript&amp;colon;alert(1)', 'javascript&amp;#58;alert(1)', 'java&amp;Tab;script:alert(1)', '&amp;#0000000106;avascript:x', 'data&amp;#x3a;x'])(
+    'javascript&amp;colon;alert(1)', 'javascript&amp;#58;alert(1)', 'java&amp;Tab;script:alert(1)', '&amp;#0000000106;avascript:x', 'data&amp;#x3a;x',
+    // And for one that decodes them a second and a third time.
+    'javascript&amp;amp;colon;alert(1)', 'javascript&amp;amp;amp;colon;alert(1)', 'data&amp;amp;amp;#58;x'])(
     'link destination: %s keeps only the label',
     (href) => {
       expect(convert(`<p><a href="${href}">l</a></p>`)).toBe('l\n');

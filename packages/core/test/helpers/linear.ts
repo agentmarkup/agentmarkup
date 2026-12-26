@@ -32,6 +32,43 @@ export interface LinearOptions {
 }
 
 /**
+ * The judgement shared by both helpers: yields the size to time next and takes the
+ * milliseconds that run took. Throws at the first step that is too slow or grew too fast.
+ */
+function* judgeGrowth(sizes: readonly number[], ceilingMs: number): Generator<number, void, number> {
+  const largest = sizes[sizes.length - 1];
+  const steps: Array<{ size: number; ms: number }> = [];
+  for (const size of sizes) {
+    let ms = yield size;
+    const ceiling = Math.max(CEILING_FLOOR_MS, (ceilingMs * size) / largest);
+    if (ms > ceiling) {
+      throw new Error(`superlinear: ${ms.toFixed(0)} ms at size ${size} (ceiling ${ceiling.toFixed(0)} ms)`);
+    }
+    const earlier = steps.findLast((step) => step.size * MIN_SPAN <= size && step.ms >= MEASURABLE_MS);
+    if (earlier) {
+      const factor = (size / earlier.size) ** MAX_EXPONENT;
+      if (ms > earlier.ms * factor) {
+        // Confirm before failing: time both sizes again, back to back and keeping the
+        // fastest run, so one slow sample or load that arrived between the two steps
+        // is not read as growth.
+        let base = Infinity;
+        for (let attempt = 0; attempt < CONFIRM_RUNS; attempt += 1) {
+          base = Math.min(base, yield earlier.size);
+          ms = Math.min(ms, yield size);
+        }
+        if (base >= MEASURABLE_MS && ms > base * factor) {
+          throw new Error(
+            `superlinear: ${ms.toFixed(0)} ms at size ${size} after ${base.toFixed(0)} ms at size ${earlier.size} ` +
+              `(limit ${(base * factor).toFixed(0)} ms)`
+          );
+        }
+      }
+    }
+    steps.push({ size, ms });
+  }
+}
+
+/**
  * Grows the input step by step and fails at the first step whose time grew clearly
  * faster than its size, so a superlinear scan fails in seconds instead of hanging
  * the run at the largest size (a test timeout cannot interrupt a synchronous regex).
@@ -47,41 +84,37 @@ export function expectLinear<T>(
   options: LinearOptions = {}
 ): void {
   const { ceilingMs = 10_000, now = () => performance.now() } = options;
-  const largest = sizes[sizes.length - 1];
-  const time = (input: T): number => {
+  const inputs = new Map<number, T>();
+  const judge = judgeGrowth(sizes, ceilingMs);
+  for (let step = judge.next(); !step.done; ) {
+    const size = step.value;
+    if (!inputs.has(size)) {
+      inputs.set(size, make(size));
+    }
+    const input = inputs.get(size) as T;
     const started = now();
     run(input);
-    return now() - started;
-  };
+    step = judge.next(now() - started);
+  }
+}
 
-  const steps: Array<{ size: number; input: T; ms: number }> = [];
-  for (const size of sizes) {
-    const input = make(size);
-    let ms = time(input);
-    const ceiling = Math.max(CEILING_FLOOR_MS, (ceilingMs * size) / largest);
-    if (ms > ceiling) {
-      throw new Error(`superlinear: ${ms.toFixed(0)} ms at size ${size} (ceiling ${ceiling.toFixed(0)} ms)`);
-    }
-    const earlier = steps.findLast((step) => step.size * MIN_SPAN <= size && step.ms >= MEASURABLE_MS);
-    if (earlier) {
-      const factor = (size / earlier.size) ** MAX_EXPONENT;
-      if (ms > earlier.ms * factor) {
-        // Confirm before failing: time both sizes again, back to back and keeping the
-        // fastest run, so one slow sample or load that arrived between the two steps
-        // is not read as growth.
-        let base = Infinity;
-        for (let attempt = 0; attempt < CONFIRM_RUNS; attempt += 1) {
-          base = Math.min(base, time(earlier.input));
-          ms = Math.min(ms, time(input));
-        }
-        if (base >= MEASURABLE_MS && ms > base * factor) {
-          throw new Error(
-            `superlinear: ${ms.toFixed(0)} ms at size ${size} after ${base.toFixed(0)} ms at size ${earlier.size} ` +
-              `(limit ${(base * factor).toFixed(0)} ms)`
-          );
-        }
-      }
-    }
-    steps.push({ size, input, ms });
+/**
+ * The same judgement for work that is awaited, such as a build of a directory. `make`
+ * runs before every timed run and outside the timing, also for a size timed before:
+ * a build writes into its input, so a second run on the same one would do less work.
+ */
+export async function expectLinearAsync<T>(
+  make: (size: number) => T | Promise<T>,
+  run: (input: T) => Promise<unknown>,
+  sizes: readonly number[] = LINEAR_SIZES,
+  options: LinearOptions = {}
+): Promise<void> {
+  const { ceilingMs = 10_000, now = () => performance.now() } = options;
+  const judge = judgeGrowth(sizes, ceilingMs);
+  for (let step = judge.next(); !step.done; ) {
+    const input = await make(step.value);
+    const started = now();
+    await run(input);
+    step = judge.next(now() - started);
   }
 }

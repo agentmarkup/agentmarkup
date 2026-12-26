@@ -10,7 +10,7 @@ import { checkStaticOutputWithoutConfig, processStaticOutput } from '../src/node
 import type { ValidationResult } from '../src/types.js';
 import { validateLlmsTxt, validateLlmsTxtLocalLinks } from '../src/validation/llms-txt.js';
 import { markdownBodyText, validateMarkdownContent } from '../src/validation/markdown.js';
-import { expectLinear } from './helpers/linear.js';
+import { expectLinear, expectLinearAsync } from './helpers/linear.js';
 
 function seeded(seed: number): () => number {
   let state = seed >>> 0;
@@ -329,21 +329,19 @@ describe('whole builds', () => {
   const page = (inner: string) =>
     `<!doctype html><html><head><title>Home</title></head><body><main><p>${inner}</p></main></body></html>`;
 
-  async function expectLinearSite(
+  /** Every run gets a directory of its own, written before the clock starts: a build changes its input. */
+  function expectLinearSite(
     make: (size: number) => Record<string, string>,
     process: (outDir: string) => Promise<unknown>
   ): Promise<void> {
-    for (const size of [16_384, 65_536, 262_144]) {
+    return expectLinearAsync(async (size) => {
       const root = await mkdtemp(join(tmpdir(), 'agentmarkup-linear-'));
       roots.push(root);
       const outDir = join(root, 'out');
       await mkdir(outDir);
       for (const [file, content] of Object.entries(make(size))) await writeFile(join(outDir, file), content, 'utf8');
-      const started = performance.now();
-      await process(outDir);
-      const ms = performance.now() - started;
-      if (ms > 2000) throw new Error(`superlinear: ${ms.toFixed(0)} ms at size ${size} (budget 2000 ms)`);
-    }
+      return outDir;
+    }, process);
   }
 
   const config = {
