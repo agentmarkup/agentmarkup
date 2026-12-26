@@ -264,9 +264,9 @@ export default {
       }
       // Reject cross-site browser requests to prevent CSRF-style scans that
       // consume a visitor's shared rate-limit budget. Non-browser clients omit
-      // Sec-Fetch-Site and are not a CSRF vector.
-      const fetchSite = request.headers.get('sec-fetch-site');
-      if (fetchSite === 'cross-site' || fetchSite === 'same-site') {
+      // Sec-Fetch-Site and are not a CSRF vector. The same rule as the check
+      // route, so the two never disagree about a request.
+      if (isCrossSiteBrowserRequest(request)) {
         return jsonError('cross_site_forbidden', 'Cross-site requests are not allowed.', 403);
       }
 
@@ -943,45 +943,15 @@ async function applyCheckerProtection(
     ),
   });
 
-  // The slot is reserved before Turnstile or any outbound fetch runs. A bound
-  // database that fails refuses the check: callers may be able to cause that
-  // state, and a per-isolate counter cannot bound it. Only a deployment without
-  // the binding, which no caller can cause, uses the in-memory limiter.
-  const ipHash = await hashClientIp(readClientIp(request));
-  let reservation;
-  if (!env?.CHECKS_DB) {
-    metadata.maxChecksPerWindow = FALLBACK_RATE_LIMIT_MAX;
-    reservation = reserveFallbackSlot(ipHash, Date.parse(checkedAt));
-    if (!reservation) {
-      console.error('checker fallback rate limiter is full');
-      return unavailable();
-    }
-  } else {
-    try {
-      if (!(await ensureChecksSchema(env, budget))) {
-        return unavailable();
-      }
-      await cleanupCheckerStorage(env, checkedAt, budget);
-      reservation = await reserveRequestSlot(
-        env,
-        { ipHash, normalized, requestedAt: checkedAt },
-        budget
-      );
-    } catch (error) {
-      console.error('checker rate limit storage failed', error);
-      return unavailable();
-    }
-  }
-
   const turnstileConfig = getTurnstileConfig(env);
 
   metadata.turnstileThreshold = turnstileConfig.enabled
     ? turnstileConfig.threshold
     : null;
 
-  if (!reservation.reserved) {
+  const rateLimited = (oldestRequestedAt) => {
     const retryAfterSeconds = getRetryAfterSeconds(
-      reservation.oldestRequestedAt,
+      oldestRequestedAt,
       IP_RATE_LIMIT_WINDOW_MS
     );
 
@@ -1001,6 +971,70 @@ async function applyCheckerProtection(
         }
       ),
     };
+  };
+
+  // `slotsHeld` is what the client holds in the window once this answer is sent.
+  const verificationRequired = (slotsHeld, error) => {
+    metadata.remainingChecks = Math.max(metadata.maxChecksPerWindow - slotsHeld, 0);
+    return {
+      metadata,
+      response: jsonError(
+        'verification_required',
+        error ??
+          'Additional verification is required before running more checks from this IP.',
+        403,
+        {
+          turnstileRequired: true,
+          turnstileSiteKey: turnstileConfig.siteKey,
+          retryAfterSeconds: null,
+        },
+        rateLimitHeaders(metadata)
+      ),
+    };
+  };
+
+  // The slot is reserved before Turnstile or any outbound fetch runs. A bound
+  // database that fails refuses the check: callers may be able to cause that
+  // state, and a per-isolate counter cannot bound it. Only a deployment without
+  // the binding, which no caller can cause, uses the in-memory limiter.
+  const ipHash = await hashClientIp(readClientIp(request));
+  let reservation;
+  if (!env?.CHECKS_DB) {
+    metadata.maxChecksPerWindow = FALLBACK_RATE_LIMIT_MAX;
+    reservation = reserveFallbackSlot(ipHash, Date.parse(checkedAt));
+    if (!reservation) {
+      console.error('checker fallback rate limiter is full');
+      return unavailable();
+    }
+  } else {
+    try {
+      if (!(await ensureChecksSchema(env, budget))) {
+        return unavailable();
+      }
+      await cleanupCheckerStorage(env, checkedAt, budget);
+      const slot = { ipHash, normalized, requestedAt: checkedAt };
+      // Without a token, a client at the threshold is refused whatever gets
+      // written, and one refusal per request must not cost two writes. So one
+      // read answers it. The read only ever refuses: a request that can proceed
+      // takes the atomic reservation below, which checks the position again.
+      if (turnstileConfig.enabled && !turnstileToken?.trim()) {
+        const held = await readHeldSlots(env, slot, budget);
+        if (held && held.count >= IP_RATE_LIMIT_MAX) {
+          return rateLimited(held.oldestRequestedAt);
+        }
+        if (held && held.count >= turnstileConfig.threshold) {
+          return verificationRequired(held.count);
+        }
+      }
+      reservation = await reserveRequestSlot(env, slot, budget);
+    } catch (error) {
+      console.error('checker rate limit storage failed', error);
+      return unavailable();
+    }
+  }
+
+  if (!reservation.reserved) {
+    return rateLimited(reservation.oldestRequestedAt);
   }
 
   if (turnstileConfig.enabled && reservation.position > turnstileConfig.threshold) {
@@ -1008,28 +1042,15 @@ async function applyCheckerProtection(
 
     if (!verified.ok) {
       // The site asks once without a token and again with one, so a tokenless
-      // request gives its slot back. A failed token keeps it, which caps the
-      // siteverify calls one client can cause.
+      // request gives its slot back. It gets this far only without a database,
+      // or when the read above was unreadable or behind a concurrent request.
+      // A failed token keeps its slot, which caps the siteverify calls one
+      // client can cause.
       const released = !turnstileToken?.trim() && (await reservation.release());
-      metadata.remainingChecks = Math.max(
-        metadata.maxChecksPerWindow - reservation.position + (released ? 1 : 0),
-        0
+      return verificationRequired(
+        reservation.position - (released ? 1 : 0),
+        verified.error
       );
-      return {
-        metadata,
-        response: jsonError(
-          'verification_required',
-          verified.error ??
-            'Additional verification is required before running more checks from this IP.',
-          403,
-          {
-            turnstileRequired: true,
-            turnstileSiteKey: turnstileConfig.siteKey,
-            retryAfterSeconds: null,
-          },
-          rateLimitHeaders(metadata)
-        ),
-      };
     }
 
     metadata.turnstileVerified = true;
@@ -1114,15 +1135,48 @@ async function verifyTurnstileToken(env, request, token) {
   };
 }
 
+const HELD_SLOTS_SQL = `
+  SELECT
+    COUNT(*) AS request_count,
+    MIN(requested_at) AS oldest_requested_at
+  FROM checker_request_events
+  WHERE ip_hash = ?
+    AND requested_at >= ?
+`;
+
+function rateLimitWindowStart(requestedAt) {
+  return new Date(Date.parse(requestedAt) - IP_RATE_LIMIT_WINDOW_MS).toISOString();
+}
+
+/**
+ * The slots the client holds in its window, read without writing. Good enough to
+ * refuse, never to admit: it is not atomic with any insert. Null when the count
+ * cannot be read, so the caller leaves the decision to the reservation.
+ */
+async function readHeldSlots(env, payload, budget) {
+  countD1(budget, 1);
+  const state = await env.CHECKS_DB.prepare(HELD_SLOTS_SQL)
+    .bind(payload.ipHash, rateLimitWindowStart(payload.requestedAt))
+    .first();
+  const count = Number(state?.request_count);
+  if (!Number.isFinite(count)) {
+    return null;
+  }
+
+  return {
+    count,
+    oldestRequestedAt:
+      typeof state.oldest_requested_at === 'string' ? state.oldest_requested_at : null,
+  };
+}
+
 /**
  * Takes one slot of the client's window, or none when the window is full. The
  * count and the insert are ONE statement, so concurrent requests cannot all read
  * the same count; never split them. `position` is the caller's place in the window.
  */
 async function reserveRequestSlot(env, payload, budget) {
-  const windowStart = new Date(
-    Date.parse(payload.requestedAt) - IP_RATE_LIMIT_WINDOW_MS
-  ).toISOString();
+  const windowStart = rateLimitWindowStart(payload.requestedAt);
   countD1(budget, 2);
   const [inserted, counted] = await env.CHECKS_DB.batch([
     env.CHECKS_DB.prepare(
@@ -1150,16 +1204,7 @@ async function reserveRequestSlot(env, payload, budget) {
       windowStart,
       IP_RATE_LIMIT_MAX
     ),
-    env.CHECKS_DB.prepare(
-      `
-        SELECT
-          COUNT(*) AS request_count,
-          MIN(requested_at) AS oldest_requested_at
-        FROM checker_request_events
-        WHERE ip_hash = ?
-          AND requested_at >= ?
-      `
-    ).bind(payload.ipHash, windowStart),
+    env.CHECKS_DB.prepare(HELD_SLOTS_SQL).bind(payload.ipHash, windowStart),
   ]);
 
   // An unreadable result counts as "not reserved" and "last slot", never as free.
@@ -1419,7 +1464,9 @@ function measuredTargetRoot(normalized, finalUrl) {
   }
   const final = new URL(finalUrl);
   return (
-    final.pathname === '/' &&
+    // Compared as text: "/?view=x" is another page, and "/?" or "/#x" is not the
+    // URL a direct check of the root requests and reports.
+    final.href === toSiteRootUrl(finalUrl) &&
     hostnamesMatch(new URL(normalized).hostname, final.hostname)
   );
 }
@@ -1575,6 +1622,9 @@ function toSiteRootUrl(value) {
   parsed.hash = '';
   parsed.search = '';
   parsed.pathname = '/';
+  // A site root never names credentials, whatever a redirect put in the URL.
+  parsed.username = '';
+  parsed.password = '';
   return parsed.toString();
 }
 
@@ -1901,6 +1951,10 @@ async function fetchText(targetUrl, checkStartTime, options = {}) {
           }
           if (
             !['http:', 'https:'].includes(nextUrl.protocol) ||
+            // Refused in a redirect as in the input: a root with credentials would
+            // get a cache row that no direct check can ask for.
+            nextUrl.username ||
+            nextUrl.password ||
             isBlockedHostname(nextUrl.hostname) ||
             (nextUrl.port && nextUrl.port !== '80' && nextUrl.port !== '443')
           ) {

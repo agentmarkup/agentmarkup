@@ -1311,12 +1311,16 @@ describe('NEW-12: the cache row of the target root', () => {
   })
 
   const ROOT_HTML = '<html><head><title>Real root</title></head><body><h1>Real root</h1></body></html>'
+  const ALTERNATE_HTML = '<html><head><title>Alternate</title></head><body><h1>Alternate view</h1></body></html>'
 
   /** Runs checks against one database; `redirects` maps a URL to the Location it answers with. */
   const setup = async (redirects: Record<string, string>) => {
     const calls = installSite((url) => {
       const location = redirects[url.toString()]
       if (location) return new Response(null, { status: 302, headers: { location } })
+      if (url.pathname === '/' && url.search) {
+        return new Response(ALTERNATE_HTML, { headers: { 'content-type': 'text/html' } })
+      }
       if (url.pathname === '/') return new Response(ROOT_HTML, { headers: { 'content-type': 'text/html' } })
       if (url.pathname === '/u/mallory') {
         return new Response('<html><body><h1>Deep page</h1></body></html>', { headers: { 'content-type': 'text/html' } })
@@ -1333,7 +1337,7 @@ describe('NEW-12: the cache row of the target root', () => {
       return (await response.json()) as CheckPayload & { targetUrl: string }
     }
     const keys = () => db.rows('checker_cache').map((row) => row.normalized_url).sort()
-    return { calls, check, keys }
+    return { calls, check, keys, db }
   }
 
   it.each([
@@ -1385,6 +1389,47 @@ describe('NEW-12: the cache row of the target root', () => {
     // Each row names the root it is stored for, not the first caller's.
     expect(target.homepage).toEqual({ ...live.homepage, requestedUrl: to })
     expect(submitted.homepage).toEqual(live.homepage)
+  })
+
+  it.each([
+    ['a query', 'https://example.com/?view=alternate'],
+    ['an empty query', 'https://example.com/?'],
+    ['a fragment', 'https://example.com/#alternate'],
+    ['a query on www', 'https://www.example.com/?view=alternate'],
+  ])('W-ALIAS: a redirect to the root path with %s leaves one row and never answers for the root', async (_name, location) => {
+    const root = new URL('/', location).toString()
+    const { calls, check, keys } = await setup({ 'http://example.com/': location })
+
+    const redirected = await check('http://example.com/')
+    expect(redirected.targetUrl).toBe(root)
+    expect(redirected.homepage).toMatchObject({
+      requestedUrl: 'http://example.com/',
+      finalUrl: location,
+      body: location.includes('?view') ? ALTERNATE_HTML : ROOT_HTML,
+    })
+    expect(redirected.cache.cachedAt).not.toBeNull()
+    expect.soft(keys()).toEqual(['http://example.com/'])
+    calls.length = 0
+
+    const direct = await check(root)
+    expect(direct.cache.hit).toBe(false)
+    expect(calls).toContain(root)
+    expect(direct.homepage).toMatchObject({ requestedUrl: root, finalUrl: root, body: ROOT_HTML })
+  })
+
+  it('R-ALIAS-USERINFO: a redirect to the root with credentials is refused, as credentials in the input are', async () => {
+    const location = 'https://user:secret@example.com/'
+    const { calls, check, keys, db } = await setup({ 'http://example.com/': location })
+
+    const redirected = await check('http://example.com/')
+
+    // The hop is not requested, so no row is stored under a key no direct check can ask for.
+    expect(calls.filter((url) => url.includes('@'))).toEqual([])
+    expect(redirected.targetUrl).toBe('http://example.com/')
+    expect(redirected.homepage).toMatchObject({ error: 'Request was blocked by checker safety rules.' })
+    expect(keys().filter((key) => String(key).includes('@'))).toEqual([])
+    expect(JSON.stringify(redirected)).not.toContain('secret')
+    expect(db.dump()).not.toContain('secret')
   })
 })
 

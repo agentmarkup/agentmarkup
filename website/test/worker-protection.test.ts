@@ -8,6 +8,8 @@ import {
   nextClientIp,
   storingD1,
   tally,
+  type D1Statement,
+  type Row,
   type WorkerModule,
 } from './helpers/worker-harness'
 
@@ -39,6 +41,21 @@ const turnstileEnv = (extra: Env): Env => ({
 })
 
 const eventRows = (db: ReturnType<typeof storingD1>) => db.rows('checker_request_events')
+
+/**
+ * Lets a test answer the count that a request without a token reads before it reserves.
+ * Only that read calls first(); the same SELECT inside the reservation batch does not.
+ * `answer` returns undefined to let the database answer.
+ */
+function interceptCountRead(db: ReturnType<typeof storingD1>, answer: () => Promise<Row | null> | undefined) {
+  const prepare = db.prepare
+  const wrap = (inner: D1Statement): D1Statement => ({
+    ...inner,
+    bind: (...values) => wrap(inner.bind(...values)),
+    first: () => answer() ?? inner.first(),
+  })
+  db.prepare = (sql) => (/^\s*SELECT\s+COUNT/.test(sql) ? wrap(prepare(sql)) : prepare(sql))
+}
 
 describe('SEC-04: the rate limit is atomic', () => {
   afterEach(() => {
@@ -156,6 +173,8 @@ describe('SEC-04: the rate limit is atomic', () => {
     const db = storingD1({
       failOn: (sql) => (failDelete && sql.includes('WHERE id = ?') ? 'D1_ERROR: delete failed' : null),
     })
+    let staleRead = false
+    interceptCountRead(db, () => (staleRead ? Promise.resolve({ request_count: 0 }) : undefined))
     const env = turnstileEnv({ CHECKS_DB: db })
     await sequentially(5, (i) => check(worker, env, '192.0.2.7', `site${i}.example.com`))
     const refuse = async (token?: string) => {
@@ -163,15 +182,20 @@ describe('SEC-04: the rate limit is atomic', () => {
       return [response.status, response.headers.get('ratelimit-remaining'), eventRows(db).length]
     }
 
-    // No token, or a blank one, gives its slot back; a rejected token uses one up.
+    // No token, or a blank one, takes no slot; a rejected token uses one up.
     expect(await refuse()).toEqual([403, '5', 5])
     expect(await refuse('  ')).toEqual([403, '5', 5])
     expect(await refuse('rejected')).toEqual([403, '4', 6])
+    expect(await refuse()).toEqual([403, '4', 6])
+    // A read that was behind a concurrent request lets the reservation run, and
+    // the slot is given back.
+    staleRead = true
     expect(await refuse()).toEqual([403, '4', 6])
     // A slot that storage fails to give back is not advertised as free.
     failDelete = true
     expect(await refuse()).toEqual([403, '3', 7])
     failDelete = false
+    staleRead = false
     expect(await refuse('rejected')).toEqual([403, '2', 8])
     expect(await refuse('rejected')).toEqual([403, '1', 9])
     expect(await refuse('rejected')).toEqual([403, '0', 10])
@@ -195,6 +219,127 @@ describe('SEC-04: the rate limit is atomic', () => {
 
     expect(responses.map(({ status }) => status)).toEqual([200, 200, 200, 200, 200, 403, 200, 403, 403])
     expect(eventRows(db).map((row) => row.challenge_passed)).toEqual([0, 0, 0, 0, 0, 1, 0, 0])
+  })
+
+  const isWrite = (sql: string) => /^(INSERT|DELETE|UPDATE)\b/i.test(sql)
+
+  it('W-TOKEN: 300 requests without a token past the threshold are answered from one read each and write nothing', async () => {
+    const calls = installSite((url) => (url.hostname === SITEVERIFY ? Response.json({ success: true }) : undefined))
+    const worker = await loadWorker()
+    const db = storingD1()
+    const env = turnstileEnv({ CHECKS_DB: db })
+    await sequentially(5, (i) => check(worker, env, '192.0.2.8', `site${i}.example.com`))
+    const rowsBefore = JSON.stringify(eventRows(db))
+    db.statements.length = 0
+    calls.length = 0
+
+    // Two of five send no token, three a token of white space only, which is no token either:
+    // counted as one, each of those would cost an insert and a delete.
+    const send = (path: string, body: unknown) => worker.fetch(apiRequest(path, { ip: '192.0.2.8', body }), env)
+    const refused = await sequentially(300, (i) => {
+      const url = `refused${i}.example.com`
+      return [
+        () => send('/api/security-scan', { url }),
+        () => check(worker, env, '192.0.2.8', url),
+        () => check(worker, env, '192.0.2.8', url, '  '),
+        () => send('/api/check', { url, turnstileToken: '\t' }),
+        () => send('/api/security-scan', new URLSearchParams({ url, turnstileToken: ' ' })),
+      ][i % 5]()
+    })
+
+    expect(tally(refused)).toEqual({ 403: 300 })
+    expect(db.statements.filter(isWrite)).toEqual([])
+    expect(db.statements).toHaveLength(300)
+    expect(JSON.stringify(eventRows(db))).toBe(rowsBefore)
+    expect(calls).toEqual([])
+    // The answer is the one a reserved and released slot gave.
+    expect(refused[0].headers.get('ratelimit-remaining')).toBe('5')
+    // The scan route gives the same answer (openapi.json documents it for both).
+    expect(await refused[0].json()).toMatchObject({ code: 'verification_required', turnstileRequired: true })
+    expect(await refused[1].json()).toEqual({
+      error: 'Additional verification is required before running more checks from this IP.',
+      code: 'verification_required',
+      turnstileRequired: true,
+      turnstileSiteKey: 'site-key',
+      retryAfterSeconds: null,
+    })
+
+    // A request that can proceed still counts and inserts in one statement.
+    db.statements.length = 0
+    const verified = await check(worker, env, '192.0.2.8', 'verified.example.com', 'good')
+    expect(verified.status).toBe(200)
+    expect(db.statements[0]).toMatch(/^INSERT INTO checker_request_events .* WHERE \( SELECT COUNT\(\*\) .* \) < \? RETURNING id$/)
+    expect(eventRows(db).map((row) => row.challenge_passed)).toEqual([0, 0, 0, 0, 0, 1])
+  })
+
+  it('W-TOKEN: requests with a token past the threshold are still reserved atomically', async () => {
+    installSite((url) => (url.hostname === SITEVERIFY ? Response.json({ success: true }) : undefined))
+    const worker = await loadWorker()
+    const db = storingD1({ latency: 'macrotask' })
+    const env = turnstileEnv({ CHECKS_DB: db })
+    await sequentially(5, (i) => check(worker, env, '192.0.2.9', `site${i}.example.com`))
+
+    const responses = await Promise.all(
+      times(20, (i) => check(worker, env, '192.0.2.9', `more${i}.example.com`, 'good'))
+    )
+
+    expect(tally(responses)).toEqual({ 200: 5, 429: 15 })
+    expect(eventRows(db)).toHaveLength(10)
+  })
+
+  it('W-TOKEN: a full window answers a request without a token 429 with retry-after, from the read alone', async () => {
+    installSite((url) => (url.hostname === SITEVERIFY ? Response.json({ success: true }) : undefined))
+    const worker = await loadWorker()
+    const db = storingD1()
+    const env = turnstileEnv({ CHECKS_DB: db })
+    await sequentially(10, (i) => check(worker, env, '192.0.2.10', `site${i}.example.com`, i < 5 ? undefined : 'good'))
+    expect(eventRows(db)).toHaveLength(10)
+    // The oldest row is nine minutes old, so the wait is the last minute of the window, not all of it.
+    const nineMinutesAgo = new Date(Date.now() - 9 * 60_000).toISOString()
+    db.raw.prepare('UPDATE checker_request_events SET requested_at = ?').run(nineMinutesAgo)
+    db.statements.length = 0
+
+    const refused = await check(worker, env, '192.0.2.10', 'full.example.com')
+
+    expect(refused.status).toBe(429)
+    expect(db.statements.filter(isWrite)).toEqual([])
+    expect(eventRows(db)).toHaveLength(10)
+    const body = (await refused.json()) as { code: string; retryAfterSeconds: number }
+    expect(body.code).toBe('rate_limited')
+    expect(body.retryAfterSeconds).toBeGreaterThanOrEqual(55)
+    expect(body.retryAfterSeconds).toBeLessThanOrEqual(61)
+    expect(refused.headers.get('retry-after')).toBe(String(body.retryAfterSeconds))
+    expect(refused.headers.get('ratelimit-remaining')).toBe('0')
+  })
+
+  it('W-TOKEN: a count that cannot be read is not an answer, the reservation decides', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const calls = installSite()
+    const worker = await loadWorker()
+    let answer: 'unreadable' | 'throws' = 'unreadable'
+    const db = storingD1()
+    interceptCountRead(db, () =>
+      answer === 'throws'
+        ? Promise.reject(new Error('D1_ERROR: MARKER_COUNT'))
+        : Promise.resolve({ request_count: 'x' })
+    )
+    const env = turnstileEnv({ CHECKS_DB: db })
+    await sequentially(5, (i) => check(worker, env, '192.0.2.20', `site${i}.example.com`))
+    expect(eventRows(db)).toHaveLength(5)
+    calls.length = 0
+
+    // Unreadable: the request is reserved, found past the threshold and released.
+    const challenged = await check(worker, env, '192.0.2.20', 'example.com')
+    expect(challenged.status).toBe(403)
+    expect(challenged.headers.get('ratelimit-remaining')).toBe('5')
+    expect(eventRows(db)).toHaveLength(5)
+
+    // A failing read refuses the request like any other storage failure.
+    answer = 'throws'
+    const failed = await check(worker, env, '192.0.2.20', 'example.com')
+    expect(failed.status).toBe(503)
+    expect(await failed.text()).not.toContain('MARKER')
+    expect(calls).toEqual([])
   })
 })
 
@@ -463,6 +608,58 @@ describe('SEC-03: cross-site browser requests cannot spend the visitor quota', (
 
     expect({ status: response.status, pulled }).toEqual({ status: 403, pulled: 0 })
     expect(calls).toHaveLength(0)
+  })
+
+  const scanPaths = ['/api/security-scan', '/api/v1/security-scan', '/api/security-scan/', '/API/V1/SECURITY-SCAN']
+
+  it('W-SCAN: the scan route refuses every browser request the check route refuses, before any quota or fetch', async () => {
+    const calls = installSite()
+    const worker = await loadWorker()
+    const db = storingD1()
+    const accepted: string[] = []
+    for (const path of scanPaths) {
+      // The first two are the values the route refused before it shared the check route's rule.
+      for (const site of ['cross-site', 'same-site', 'Cross-Site', 'SAME-SITE', ' cross-site ', 'bogus', '']) {
+        const response = await worker.fetch(
+          apiRequest(path, { ip: nextClientIp(), headers: { 'sec-fetch-site': site }, body: { url: 'example.com' } }),
+          { CHECKS_DB: db }
+        )
+        const { code } = (await response.json()) as { code?: string }
+        if (response.status !== 403 || code !== 'cross_site_forbidden') {
+          accepted.push(`POST ${path} "${site}": ${response.status}`)
+        }
+      }
+    }
+
+    expect(accepted).toEqual([])
+    expect(eventRows(db)).toHaveLength(0)
+    expect(calls).toHaveLength(0)
+  })
+
+  it("W-SCAN: the scan page's own same-origin POST, a typed address and clients without Sec-Fetch-Site still run", async () => {
+    installSite()
+    const worker = await loadWorker()
+    const db = storingD1()
+    const allowed: Record<string, string>[] = [
+      {},
+      // What a browser sends for fetch('/api/security-scan') from the scan page.
+      { 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors', 'sec-fetch-dest': 'empty' },
+      { 'sec-fetch-site': 'Same-Origin' },
+      { 'sec-fetch-site': 'none' },
+      { origin: 'https://other.example' },
+    ]
+    const responses: Response[] = []
+    for (const headers of allowed) {
+      for (const path of scanPaths.slice(0, 2)) {
+        responses.push(
+          await worker.fetch(apiRequest(path, { ip: nextClientIp(), headers, body: { url: 'example.com' } }), {
+            CHECKS_DB: db,
+          })
+        )
+      }
+    }
+
+    expect(tally(responses)).toEqual({ 200: 10 })
   })
 })
 

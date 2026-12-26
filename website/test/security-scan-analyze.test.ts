@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { describe, expect, it } from 'vitest';
 
+import { expectLinear } from '../../packages/core/test/helpers/linear';
 import { analyzeSecurityScan } from '../src/security-scan/analyze';
 import type {
   CookieMeta,
@@ -575,6 +576,78 @@ describe('analyzeSecurityScan security.txt', () => {
 
   it('does not determine security.txt when no fetch completed', () => {
     expectNoItem(response(), 'security.txt');
+  });
+
+  it.each([
+    ['U+2028', '\u2028'],
+    ['U+2029', '\u2029'],
+    ['a lone carriage return', '\r'],
+  ])('WEB-LINEAR-SECTXT: reads a field whose value has spaces, text and then %s in linear time', (_name, terminator) => {
+    // The old `/^([A-Za-z-]+)\s*:\s*(.*)$/` gave the spaces back one by one and
+    // read the text again each time: a 160 KB file froze the page for half a minute.
+    expectLinear(
+      (size) =>
+        securityTxt(resource({ body: `Contact:${' '.repeat(size)}${'x'.repeat(size)}${terminator}y\nExpires: 2031-01-01T00:00:00Z` })),
+      analyzeSecurityScan
+    );
+  });
+
+  it.each([
+    ['long keys without a colon', (size: number) => `${'a'.repeat(size)}\n`.repeat(2)],
+    ['spaces before a missing colon', (size: number) => `Contact${' '.repeat(size)}x`],
+    ['a long key with one character that is not allowed', (size: number) => `${'a'.repeat(size)}!: x\n`.repeat(2)],
+    ['many short lines', (size: number) => 'Contact: a\u2028b\n'.repeat(size / 16)],
+    // Accepted fields under one key: each one was added by copying all the earlier ones.
+    ['many fields with the same key', (size: number) => 'Contact: a\n'.repeat(size / 11)],
+    ['many empty fields with the same key', (size: number) => 'a:\n'.repeat(size / 3)],
+  ])('WEB-LINEAR-SECTXT: reads %s in linear time', (_name, make) => {
+    expectLinear((size) => securityTxt(resource({ body: make(size) })), analyzeSecurityScan);
+  });
+
+  it('reads fields as the old line regex did for every mix of keys, colons, spaces and line breaks', () => {
+    const oldParse = (body: string) =>
+      body.split(/\r?\n/).flatMap((line) => {
+        const match = /^([A-Za-z-]+)\s*:\s*(.*)$/.exec(line.trim());
+        return match ? [`${match[1]}: ${match[2].trim()}`] : [];
+      });
+    let state = 2028;
+    const random = () => {
+      state = (state + 0x6d2b79f5) >>> 0;
+      let t = state;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+    const pick = (options: string[]) => options[Math.floor(random() * options.length)];
+    const line = () =>
+      pick(['Contact', 'contact', 'Expires', 'EXPIRES', 'Con-tact', 'x1', '', ' Contact']) +
+      pick(['', '', ' ', '\t', '\u2028', '\u00a0', 'x']) +
+      pick([':', ':', ':', '', '::']) +
+      pick(['', ' ', ' ', '\u2028 ', '\r', '\t']) +
+      pick(['mailto:a@example.com', '2029-01-01T00:00:00Z', '2031-01-01T00:00:00Z', 'not a date', '', 'a\u2028b', 'a\rb', 'a\u2029']) +
+      pick(['', '', ' ', '\t', '\u2028']);
+    const draw = () => {
+      let out = '';
+      for (let count = Math.floor(random() * 5); count > 0; count -= 1) out += line() + pick(['\n', '\n', '\r\n', '']);
+      return out;
+    };
+    const detailOf = (body: string) =>
+      analyzeSecurityScan(securityTxt(resource({ body }))).items.find(({ title }) => title === 'security.txt')?.detail;
+    let mismatch: string | null = null;
+    const seen = new Set<string>();
+    for (let round = 0; round < 20_000 && mismatch === null; round += 1) {
+      const body = draw() || 'no fields';
+      // The canonical file holds exactly the fields the old regex read, in simple `key: value`
+      // lines. An empty body is judged before it is parsed, so a file without fields gets a
+      // line that is not one.
+      const expected = detailOf(oldParse(body).join('\n') || 'no fields');
+      if (detailOf(body) !== expected) mismatch = JSON.stringify(body);
+      seen.add(String(expected));
+    }
+
+    expect(mismatch).toBeNull();
+    // Every outcome was drawn: missing Contact, no parseable Expires, expired, pass.
+    expect(seen.size).toBe(4);
   });
 });
 

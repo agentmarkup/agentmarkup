@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { expectLinear } from '../../packages/core/test/helpers/linear';
 import { detectContradictions } from '../src/studio/contradictions';
 import {
   CRAWLER_GROUPS,
@@ -313,6 +314,54 @@ describe('C4 identity-drift', () => {
     draft.agentCard.providerUrl = 'https://example.com/';
 
     expectNoFinding(draft, 'C4');
+  });
+
+  const urlPlaces: Array<[name: string, place: (draft: StudioDraft, url: string) => void]> = [
+    ['the organization URL', (draft, url) => { draft.identity.organization = { name: 'Example', url }; }],
+    ['the site URL', (draft, url) => {
+      draft.identity.site = url;
+      draft.identity.organization = { name: 'Example', url: 'https://example.com' };
+    }],
+    ['the Agent Card provider URL', (draft, url) => {
+      draft.agentCard.enabled = true;
+      draft.agentCard.providerUrl = url;
+    }],
+  ];
+
+  it.each(urlPlaces)('W-STUDIO: compares %s with a long run of slashes in linear time', (_name, place) => {
+    // The old `/\/+$/` rescanned the rest of the run from each of its slashes.
+    // The page caps these URLs at 2,000 characters; the function itself has no cap.
+    for (const make of [
+      (size: number) => `https://example.com${'/'.repeat(size)}x`,
+      (size: number) => `https://example.com${'/'.repeat(size)}?q`,
+      (size: number) => `https://example.com${'/'.repeat(size)}`,
+    ]) {
+      expectLinear((size) => {
+        const draft = createDraft();
+        place(draft, make(size));
+        return draft;
+      }, detectContradictions);
+    }
+  });
+
+  it.each(urlPlaces)('W-STUDIO: decides as the old regex did for %s', (_name, place) => {
+    const old = (url: string) => url.replace(/\/+$/, '');
+    const urls = [
+      'https://example.com', 'https://example.com/', 'https://example.com//', 'https://example.com///',
+      'https://example.com//x', 'https://example.com/x/', 'https://example.com/?q=/', 'https://example.com/#/',
+      'https://other.example/', '/', '//', 'x', ' /', '/\n',
+    ];
+    const disagreements: string[] = [];
+    for (const url of urls) {
+      const draft = createDraft();
+      place(draft, url);
+      const site = draft.identity.site;
+      const other = site === url ? 'https://example.com' : url;
+      const drifted = detectContradictions(draft).some(({ code }) => code === 'C4');
+      if (drifted !== (old(other) !== old(site))) disagreements.push(url);
+    }
+
+    expect(disagreements).toEqual([]);
   });
 });
 

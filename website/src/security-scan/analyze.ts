@@ -964,12 +964,31 @@ function isUsableSecurityTxtResource(
 function parseSecurityTxt(body: string): Map<string, string[]> {
   const fields = new Map<string, string[]>();
   for (const line of body.split(/\r?\n/)) {
-    const match = /^([A-Za-z-]+)\s*:\s*(.*)$/.exec(line.trim());
-    if (!match) continue;
-    const key = match[1].toLowerCase();
-    fields.set(key, [...(fields.get(key) ?? []), match[2].trim()]);
+    const field = splitSecurityTxtField(line.trim());
+    if (!field) continue;
+    const key = field[0].toLowerCase();
+    // Appended in place: copying the earlier values for each line is quadratic in a file that repeats a key.
+    const values = fields.get(key);
+    if (values) values.push(field[1]);
+    else fields.set(key, [field[1]]);
   }
   return fields;
+}
+
+/**
+ * Same fields as `/^([A-Za-z-]+)\s*:\s*(.*)$/` on a trimmed line. That regex was
+ * quadratic on a scanned site's file: with a line break character inside the value
+ * (a lone CR, U+2028, U+2029) it gave the spaces after the colon back one by one
+ * and read the rest of the value again each time.
+ */
+function splitSecurityTxtField(line: string): [key: string, value: string] | null {
+  const colon = line.indexOf(':');
+  if (colon === -1) return null;
+  const key = line.slice(0, colon).trimEnd();
+  const value = line.slice(colon + 1).trimStart();
+  // `.` stops at a line break character, so the old regex read no field from such a line.
+  if (!/^[A-Za-z-]+$/.test(key) || /[\n\r\u2028\u2029]/.test(value)) return null;
+  return [key, value];
 }
 
 function isDeterminedTxtLookup(result: DnsResult | null): result is DnsResult {
