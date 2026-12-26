@@ -197,18 +197,23 @@ export function robotsFieldValue(
 
 /**
  * Collapses runs of blanks in robots.txt before core's `findBlockedCrawlers`
- * reads it: core still has the quadratic pattern described above. U+2028 and
- * U+2029 stay, so core accepts and ignores the same records as before.
+ * reads it. Core had the quadratic pattern described above when this was
+ * written; it now reads each field in linear time (`fieldValue` in core's
+ * `linear-text.ts`), so this pass is no longer what keeps the scan linear.
+ * U+2028 and U+2029 stay, so core accepts and ignores the same records with
+ * or without it.
  */
 export function collapseRobotsBlanks(robotsBody: string): string {
   return robotsBody.replace(/[^\S\r\n\u2028\u2029]{2,}/g, ' ');
 }
 
 /**
- * Prepares llms.txt for core's `validateLlmsTxt`, whose link pattern
- * (`[label](url)`) rescans the rest of the line from every `[` that starts no
- * link. Those brackets become `_`; links, and so the validation result, stay
- * the same.
+ * Prepares llms.txt for core's `validateLlmsTxt`. Its link pattern
+ * (`[label](url)`) used to rescan the rest of the line from every `[` that
+ * starts no link; core now finds links with a linear scanner
+ * (`scanMarkdownLinks` in core's `linear-text.ts`), so this pass is no longer
+ * what keeps the validation linear. Those brackets become `_`; links, and so
+ * the validation result, stay the same.
  */
 export function defuseLlmsTxtBrackets(content: string): string {
   return content.split('\n').map(defuseLine).join('\n');

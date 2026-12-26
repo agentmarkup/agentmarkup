@@ -34,6 +34,9 @@ export interface RunContext {
   collect?: AuditOptions['collect'];
 }
 
+/** The one usage error that is followed by the help text. */
+class MissingUrlError extends Error {}
+
 function parseMilliseconds(flag: string, value: string | undefined): number | undefined {
   if (value === undefined) return undefined;
   const ms = Number(value);
@@ -55,7 +58,7 @@ function parseOptions(args: string[]) {
     },
   });
   const target = positionals[0]?.trim();
-  if (!target) throw new Error('missing <url>\n\n' + HELP);
+  if (!target) throw new MissingUrlError('missing <url>');
   if (positionals.length !== 1) throw new Error('expected exactly one <url>');
 
   const timeoutMs = parseMilliseconds('--timeout', values.timeout);
@@ -84,9 +87,11 @@ export async function run(argv: string[], ctx: RunContext): Promise<number> {
   try {
     options = parseOptions(argv);
   } catch (error) {
-    // The message can quote argv. Its own line breaks (the help text) stay.
+    // The message can quote argv, line breaks included, so it is printed as one
+    // line. The help text is ours and follows with its own line breaks.
     const message = error instanceof Error ? error.message : String(error);
-    err(`agentmarkup-audit: ${message.split('\n').map(sanitizeForTerminal).join('\n')}\n`);
+    const help = error instanceof MissingUrlError ? `\n${HELP}\n` : '';
+    err(`agentmarkup-audit: ${sanitizeForTerminal(message)}\n${help}`);
     return 2;
   }
   const { url, timeoutMs, deadlineMs, json, score } = options;

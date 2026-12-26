@@ -4,6 +4,7 @@
 // `evaluateSiteChecks` output and the same `scoreChecks` report. Evaluator output,
 // not raw evidence, so harmless field-order and timing differences do not count;
 // the raw resources are still compared on every field except `durationMs`.
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -107,9 +108,27 @@ function withoutTiming(resource: Resource | null): Resource | null {
   return rest;
 }
 
+/**
+ * `crypto.subtle.digest` computed on this thread. The worker hashes the client
+ * address after it has started its 25 s budget, and the real digest answers from
+ * a thread pool in real time. `settleWithFakeTimers` moves the fake clock one
+ * second per event-loop turn, so a late answer cost the worker fake seconds, and
+ * on a busy machine sometimes all 25: every resource then came back unverified
+ * (measured under 8 CPU burners: about 7 runs in 1000).
+ */
+async function digestOnThisThread(algorithm: AlgorithmIdentifier, data: BufferSource): Promise<ArrayBuffer> {
+  if (algorithm !== 'SHA-256') throw new Error(`unexpected digest algorithm ${String(algorithm)}`);
+  const bytes = ArrayBuffer.isView(data)
+    ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+    : new Uint8Array(data);
+  const hash = createHash('sha256').update(bytes).digest();
+  return hash.buffer.slice(hash.byteOffset, hash.byteOffset + hash.byteLength) as ArrayBuffer;
+}
+
 describe('collector and worker parity', () => {
   beforeEach(() => {
     vi.useFakeTimers();
+    vi.spyOn(crypto.subtle, 'digest').mockImplementation(digestOnThisThread);
   });
 
   afterEach(() => {
@@ -139,6 +158,8 @@ describe('collector and worker parity', () => {
     expect(collectorEvidence.fetchSummary?.analysisStatus).toBe('partial');
     expect(collectorEvidence.fetchSummary?.unverified).toEqual(['samplePageMarkdown']);
     expect(collectorEvidence.fetchSummary?.fetches).toBe(workerPayload.fetchSummary?.fetches);
+    // A-FLAKE: neither side may wait on real time, or fake seconds pass meanwhile (see digestOnThisThread).
+    expect(workerPayload.fetchSummary?.elapsedMs).toBe(collectorEvidence.fetchSummary?.elapsedMs);
     expect(collectorEvidence.fetchSummary?.samplePageUrl).toBe(workerPayload.fetchSummary?.samplePageUrl);
 
     for (const key of ['homepage', 'homepageMarkdown', 'llmsTxt', 'robotsTxt', 'sitemap', 'notFoundProbe', 'samplePage', 'samplePageMarkdown'] as const) {

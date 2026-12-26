@@ -27,7 +27,7 @@ import {
   type RemoteResource,
   type SiteEvidence,
 } from '@agentmarkup/core/score';
-import { checkHopTarget, isFetchableUrl, systemResolver, type HostResolver } from './net.js';
+import { checkHopTarget, isFetchableUrl, raceAbort, systemResolver, timerDelay, type HostResolver } from './net.js';
 
 export type FetchLike = (url: string, init: RequestInit) => Promise<Response>;
 
@@ -121,7 +121,7 @@ type Sleep = (ms: number) => Promise<void>;
 
 const defaultSleep: Sleep = (ms) =>
   new Promise((resolve) => {
-    setTimeout(resolve, ms);
+    setTimeout(resolve, timerDelay(ms));
   });
 
 /**
@@ -281,16 +281,34 @@ export function createLimiter(maxConcurrent: number): <T>(task: () => Promise<T>
 
 const NON_PUBLIC_HOST = 'Host name resolves to a non-public address.';
 const UNRESOLVED_HOST = 'Host name could not be resolved.';
+const BLOCKED_URL = 'Request was blocked by checker safety rules.';
 const TIME_BUDGET_ERROR = 'Checker time budget exhausted.';
 
 /**
- * Collector errors for a host the address check refused, with the reason to
- * show instead of the score engine's, which would blame the time or the budget.
+ * Collector errors for a URL or host the checks refused (the keys are core's
+ * `HOST_REFUSAL_ERRORS`), with the reason to show instead of the score engine's,
+ * which would blame the time or the budget. The refused hop can be the homepage
+ * or a redirect it answered with, so the wording holds for both.
  */
 export const HOST_REFUSAL_REASONS: ReadonlyMap<string | undefined, string> = new Map([
-  [NON_PUBLIC_HOST, 'homepage not fetched: the host name resolves to a non-public address'],
-  [UNRESOLVED_HOST, 'homepage not fetched: the host name could not be resolved'],
+  [NON_PUBLIC_HOST, 'homepage not read: its host name, or the one it redirects to, resolves to a non-public address'],
+  [UNRESOLVED_HOST, 'homepage not read: its host name, or the one it redirects to, could not be resolved'],
+  [BLOCKED_URL, 'homepage not read: its URL, or the one it redirects to, is not a public http or https address on port 80 or 443'],
 ]);
+
+/**
+ * The reason to show when a score's `blockedReason` is a refused host, in either
+ * wording: the one `audit()` writes from the map above, or core's own
+ * (`homepage not fetched (<error without its period>)`), which a caller of
+ * `evaluateSiteChecks` gets. Undefined for every other reason.
+ */
+export function hostRefusalReason(blockedReason: string | null | undefined): string | undefined {
+  for (const [error, reason] of HOST_REFUSAL_REASONS) {
+    const fromCore = `homepage not fetched (${error?.replace(/\.$/, '')})`;
+    if (blockedReason === reason || blockedReason === fromCore) return reason;
+  }
+  return undefined;
+}
 
 function mapFetchError(error: unknown): string {
   if (error instanceof Error) {
@@ -300,7 +318,6 @@ function mapFetchError(error: unknown): string {
     if (
       HOST_REFUSAL_REASONS.has(error.message) ||
       error.message === 'Response exceeded the checker size limit.' ||
-      error.message === 'Request was blocked by checker safety rules.' ||
       error.message === 'Too many redirects.' ||
       error.message === 'Request timed out.' ||
       error.message === TIME_BUDGET_ERROR ||
@@ -323,10 +340,10 @@ async function assertPublicTarget(
   timeoutMs: number
 ): Promise<void> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const timer = setTimeout(() => controller.abort(), timerDelay(timeoutMs));
   try {
     const verdict = await checkHopTarget(url, resolveHost, controller.signal);
-    if (verdict === 'blocked') throw new Error('Request was blocked by checker safety rules.');
+    if (verdict === 'blocked') throw new Error(BLOCKED_URL);
     if (verdict === 'blocked-address') throw new Error(NON_PUBLIC_HOST);
     if (verdict === 'dns-error') throw new Error(UNRESOLVED_HOST);
   } finally {
@@ -340,6 +357,14 @@ async function cancelResponseBody(response: Response): Promise<void> {
   } catch {
     // A body that cannot be cancelled was already consumed or closed.
   }
+}
+
+/**
+ * Releases a body nobody reads. Raced against the request's own timer because a
+ * stream's `cancel()` may never settle, and that wait must end with the timeout too.
+ */
+function discardBody(response: Response, signal: AbortSignal): Promise<void> {
+  return raceAbort(cancelResponseBody(response), signal);
 }
 
 /**
@@ -491,7 +516,7 @@ export async function fetchResource(
 
       const parsed = new URL(currentUrl);
       if (!isFetchableUrl(parsed)) {
-        throw new Error('Request was blocked by checker safety rules.');
+        throw new Error(BLOCKED_URL);
       }
       if (budget.fetches >= budget.maxFetches) {
         throw new Error('Checker request budget exhausted.');
@@ -527,7 +552,10 @@ export async function fetchResource(
       trace.started = true;
 
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), Math.min(left.invocation, left.global));
+      const timer = setTimeout(
+        () => controller.abort(),
+        timerDelay(Math.min(left.invocation, left.global))
+      );
       try {
         const response = await fetchImpl(currentUrl, {
           redirect: 'manual',
@@ -543,7 +571,7 @@ export async function fetchResource(
             // before the missing-Location failure a followed chain gets. Same
             // order as the worker's fetchText.
             if (maxRedirects === 0) {
-              await cancelResponseBody(response);
+              await discardBody(response, controller.signal);
               return finalize(
                 {
                   requestedUrl: targetUrl,
@@ -561,7 +589,7 @@ export async function fetchResource(
             }
             const location = response.headers.get('location');
             if (!location) {
-              await cancelResponseBody(response);
+              await discardBody(response, controller.signal);
               return finalize(
                 {
                   requestedUrl: targetUrl,
@@ -582,12 +610,12 @@ export async function fetchResource(
             try {
               nextUrl = new URL(location, currentUrl);
             } catch {
-              throw new Error('Request was blocked by checker safety rules.');
+              throw new Error(BLOCKED_URL);
             }
             if (!isFetchableUrl(nextUrl)) {
-              throw new Error('Request was blocked by checker safety rules.');
+              throw new Error(BLOCKED_URL);
             }
-            await cancelResponseBody(response);
+            await discardBody(response, controller.signal);
             currentUrl = nextUrl.toString();
             continue;
           }
@@ -598,7 +626,8 @@ export async function fetchResource(
           let bodyBytes: number | undefined;
           let bodyError: string | undefined;
           try {
-            const read = await readBoundedBody(response, resolved.maxResponseBytes);
+            // Raced: a read that ignores the abort must still end with the timeout.
+            const read = await raceAbort(readBoundedBody(response, resolved.maxResponseBytes), controller.signal);
             body = read.text;
             bodyBytes = read.bytes;
           } catch (error) {
@@ -622,8 +651,9 @@ export async function fetchResource(
           );
         } catch (error) {
           // Any throw after the response arrived (a blocked or unparseable
-          // redirect target) releases the body before the error propagates.
-          await cancelResponseBody(response);
+          // redirect target) releases the body before the error propagates,
+          // or stops waiting for that once the request's time is up.
+          await discardBody(response, controller.signal).catch(() => undefined);
           throw error;
         }
       } finally {

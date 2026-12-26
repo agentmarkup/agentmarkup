@@ -17,6 +17,13 @@ import {
 } from '../src/clients.js';
 import { registrableDomainOf } from '@agentmarkup/core/score';
 import { registrableDomain } from '../src/registrable-domain.js';
+// Shared with core and the website: it judges growth between sizes, not one size
+// against a time budget, and sets this file's test timeout.
+import { expectLinear } from '../../core/test/helpers/linear.js';
+import { cpuNow } from './helpers/cpu-clock.js';
+
+/** Six doubling sizes that end at `largest`. */
+const doublingTo = (largest: number) => [32, 16, 8, 4, 2, 1].map((part) => Math.floor(largest / part));
 
 const AGENCY = 'https://www.agency.com/';
 
@@ -171,26 +178,25 @@ describe('extractLinks', () => {
 
   it('stays linear on 5 MB of unclosed footer anchors', () => {
     const unit = '<footer><a href=x>';
-    const html = unit.repeat(Math.ceil((5 * 1024 * 1024) / unit.length));
-    const started = performance.now();
-    const links = extractLinks(html, AGENCY);
-    const elapsed = performance.now() - started;
-    expect(links.length).toBe(Math.ceil((5 * 1024 * 1024) / unit.length));
+    const largest = 5 * 1024 * 1024;
+    const make = (size: number) => unit.repeat(Math.ceil(size / unit.length));
+    expectLinear(make, (html) => extractLinks(html, AGENCY), doublingTo(largest), { now: cpuNow });
+    const links = extractLinks(make(largest), AGENCY);
+    expect(links.length).toBe(Math.ceil(largest / unit.length));
     expect(links[0]).toMatchObject({ href: 'https://www.agency.com/x', region: 'footer' });
-    expect(elapsed).toBeLessThan(5000);
   });
 
   it('stays linear on 5 MB of unclosed anchors, divs and landmark divs', () => {
-    const html =
-      '<div role="contentinfo">'.repeat(40_000) +
-      '<a href="https://a.example/">'.repeat(40_000) +
-      '</div>'.repeat(80_000) +
-      '<section><header>'.repeat(40_000) +
-      '</header></nav>'.repeat(40_000);
+    const make = (count: number) =>
+      '<div role="contentinfo">'.repeat(count) +
+      '<a href="https://a.example/">'.repeat(count) +
+      '</div>'.repeat(2 * count) +
+      '<section><header>'.repeat(count) +
+      '</header></nav>'.repeat(count);
+    const html = make(40_000);
     expect(html.length).toBeGreaterThan(3 * 1024 * 1024);
-    const started = performance.now();
+    expectLinear(make, (input) => extractLinks(input, AGENCY), doublingTo(40_000), { now: cpuNow });
     const links = extractLinks(html, AGENCY);
-    expect(performance.now() - started).toBeLessThan(5000);
     expect(links).toHaveLength(40_000);
     expect(links[0].region).toBe('footer');
   });
@@ -261,11 +267,13 @@ describe('sitemap helpers', () => {
   });
 
   it('dedupes a large sitemap in linear time (20k distinct portfolio URLs plus repeats)', () => {
-    const locs = Array.from({ length: 20_000 }, (_, i) => `https://www.agency.com/portfolio/item-${i}/`);
-    locs.push(...locs.slice(0, 500), 'https://www.agency.com/portfolio/');
-    const started = performance.now();
-    const picked = findPortfolioLocs(locs, AGENCY, 3);
-    expect(performance.now() - started).toBeLessThan(500);
+    const make = (count: number) => {
+      const locs = Array.from({ length: count }, (_, i) => `https://www.agency.com/portfolio/item-${i}/`);
+      locs.push(...locs.slice(0, count / 40), 'https://www.agency.com/portfolio/');
+      return locs;
+    };
+    expectLinear(make, (locs) => findPortfolioLocs(locs, AGENCY, 3), doublingTo(20_000), { now: cpuNow });
+    const picked = findPortfolioLocs(make(20_000), AGENCY, 3);
     expect(picked).toEqual([
       'https://www.agency.com/portfolio/',
       'https://www.agency.com/portfolio/item-0/',
@@ -569,10 +577,9 @@ describe('genericSiblingWord', () => {
   });
 
   it('skips labels longer than a DNS label instead of walking them', () => {
-    const long = `${'web'.repeat(30_000)}.com`;
-    const started = performance.now();
-    expect(genericSiblingWord(long, 'dallaswebstudios.com')).toBeNull();
-    expect(performance.now() - started).toBeLessThan(200);
+    const make = (letters: number) => `${'web'.repeat(letters / 3)}.com`;
+    expectLinear(make, (long) => genericSiblingWord(long, 'dallaswebstudios.com'), doublingTo(90_000), { now: cpuNow });
+    expect(genericSiblingWord(make(90_000), 'dallaswebstudios.com')).toBeNull();
   });
 });
 

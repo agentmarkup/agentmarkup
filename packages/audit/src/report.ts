@@ -1,6 +1,6 @@
 import type { ScoreReport } from '@agentmarkup/core/score';
 import type { AuditReport } from './audit.js';
-import { HOST_REFUSAL_REASONS } from './collect.js';
+import { hostRefusalReason } from './collect.js';
 import type { AuditLevel } from './findings.js';
 
 const RESET = '\x1b[0m';
@@ -93,10 +93,10 @@ export function renderScoreLines(score: ScoreReport): string[] {
     // An unverified homepage that answered (429/5xx without challenge markers, or a
     // 2xx without a body) carries its status in the reason; it did not time out.
     const answered = score.blockedKind === 'http-status' ? undefined : score.blockedReason?.match(/HTTP (\d{3})/)?.[1];
-    const refused = [...HOST_REFUSAL_REASONS.values()].includes(score.blockedReason ?? '');
+    const refused = hostRefusalReason(score.blockedReason);
     lines.push(
       refused
-        ? `  ${BOLD}Agent-readiness score${RESET}: not available - ${t(score.blockedReason)}`
+        ? `  ${BOLD}Agent-readiness score${RESET}: not available - ${t(refused)}`
         : score.blockedKind === 'http-status'
           ? `  ${BOLD}Agent-readiness score${RESET}: not available - the ${t(score.blockedReason ?? 'homepage answered an error status')}, so there is nothing to score; make the site root serve a page`
           : answered

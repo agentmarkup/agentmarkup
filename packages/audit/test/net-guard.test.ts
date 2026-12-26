@@ -4,10 +4,11 @@
 import { lookup } from 'node:dns/promises';
 import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { evaluateSiteChecks, scoreChecks } from '@agentmarkup/core/score';
+import { HOST_REFUSAL_ERRORS, evaluateSiteChecks, scoreChecks } from '@agentmarkup/core/score';
 import { audit } from '../src/audit.js';
 import { run } from '../src/cli.js';
 import {
+  HOST_REFUSAL_REASONS,
   collectSiteEvidence,
   fetchResource,
   normalizeTargetUrl,
@@ -21,6 +22,7 @@ import {
   safeFetch,
   type HostResolver,
 } from '../src/net.js';
+import { renderScoreLines } from '../src/report.js';
 
 const PUBLIC = [{ address: '93.184.216.34', family: 4 }];
 const LOOPBACK = [{ address: '127.0.0.1', family: 4 }];
@@ -331,7 +333,7 @@ describe('SEC-02 a refused host is reported as such', () => {
       const text = await cli([], answer);
       expect(text.code).toBe(1);
       expect(text.out).toContain('The host name pub.example resolves to an address that is not on the public internet');
-      expect(text.out).toContain('not available - homepage not fetched: the host name resolves to a non-public address');
+      expect(text.out).toContain('not available - homepage not read: its host name, or the one it redirects to, resolves to a non-public address');
       expect(text.out).not.toMatch(/re-run|budget exhausted|in time/);
 
       const json = await cli(['--json'], answer);
@@ -339,7 +341,7 @@ describe('SEC-02 a refused host is reported as such', () => {
       expect(json.out).not.toMatch(/budget exhausted|in time/);
       expect(JSON.parse(json.out).score).toMatchObject({
         analysisStatus: 'blocked',
-        blockedReason: 'homepage not fetched: the host name resolves to a non-public address',
+        blockedReason: 'homepage not read: its host name, or the one it redirects to, resolves to a non-public address',
       });
     }
   );
@@ -347,7 +349,78 @@ describe('SEC-02 a refused host is reported as such', () => {
   it('SEC-02 the score names an unresolved host name', async () => {
     const { code, out } = await cli([], () => { throw new Error('ENOTFOUND'); });
     expect(code).toBe(0);
-    expect(out).toContain('not available - homepage not fetched: the host name could not be resolved');
+    expect(out).toContain('not available - homepage not read: its host name, or the one it redirects to, could not be resolved');
+  });
+
+  // A-REFUSED: without audit(), core words the reason itself; the text report must still name it.
+  it.each<[string, HostResolver, string, string]>([
+    [
+      'a non-public address',
+      async () => [{ address: '10.0.0.5', family: 4 }],
+      'homepage not fetched (Host name resolves to a non-public address)',
+      'homepage not read: its host name, or the one it redirects to, resolves to a non-public address',
+    ],
+    [
+      'an unresolvable host',
+      async () => { throw new Error('ENOTFOUND'); },
+      'homepage not fetched (Host name could not be resolved)',
+      'homepage not read: its host name, or the one it redirects to, could not be resolved',
+    ],
+  ])(
+    'A-REFUSED collectSiteEvidence, evaluateSiteChecks, scoreChecks: the score block names %s',
+    async (_label, resolveHost, coreReason, shown) => {
+      const evidence = await collectSiteEvidence('https://pub.example/', { resolveHost, minGapMs: 0 });
+      const score = scoreChecks(evaluateSiteChecks(evidence));
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(score).toMatchObject({ analysisStatus: 'blocked', blockedReason: coreReason });
+      const text = renderScoreLines(score).join('\n');
+      expect(text).toContain(`not available - ${shown}`);
+      expect(text).not.toMatch(/re-run|budget exhausted|in time/);
+    }
+  );
+
+  // R-REFUSED-THIRD: a refusal the audit has no wording for falls back to "could not reach the site in time; re-run".
+  it('R-REFUSED-THIRD every refusal core lists has a reason here', () => {
+    expect([...HOST_REFUSAL_REASONS.keys()].sort()).toEqual([...HOST_REFUSAL_ERRORS].sort());
+  });
+
+  const BLOCKED_SHOWN = 'homepage not read: its URL, or the one it redirects to, is not a public http or https address on port 80 or 443';
+  const redirectCli = async (location: string, answer: (hostname: string) => unknown) => {
+    fetchSpy.mockImplementation(async () => redirectTo(location));
+    vi.mocked(lookup).mockImplementation((async (hostname: string) => answer(hostname)) as never);
+    let out = '';
+    await run(['https://pub.example/', '--score'], {
+      version: '0', now: () => 'x', stdout: (chunk) => (out += chunk), collect: { minGapMs: 0 },
+    });
+    return out;
+  };
+
+  it.each([
+    ['another port', 'https://pub.example:8443/'],
+    ['a reserved host name', 'http://localhost/'],
+    ['a literal private address', 'http://192.168.1.10/'],
+    ['another scheme', 'ftp://pub.example/'],
+  ])('R-REFUSED-THIRD the score block names a redirect the text rules refuse: %s', async (_label, location) => {
+    const fetchImpl = vi.fn(async () => redirectTo(location));
+    const evidence = await collectSiteEvidence('https://pub.example/', { fetchImpl, resolveHost: async () => PUBLIC, minGapMs: 0 });
+    expect(evidence.homepage.error).toBe('Request was blocked by checker safety rules.');
+    const text = renderScoreLines(scoreChecks(evaluateSiteChecks(evidence))).join('\n');
+    expect(text).toContain(`not available - ${BLOCKED_SHOWN}`);
+    expect(text).not.toMatch(/re-run|budget exhausted|in time/);
+  });
+
+  it('R-REFUSED-THIRD the CLI score block does not ask to re-run after such a redirect', async () => {
+    const out = await redirectCli('https://pub.example:8443/', () => PUBLIC);
+    expect(out).toContain(`not available - ${BLOCKED_SHOWN}`);
+    expect(out.slice(out.indexOf('Agent-readiness score'))).not.toMatch(/re-run|budget exhausted|in time/);
+  });
+
+  it('R-HOP-SCORE-LINE after a redirect to a private host the score block does not say the homepage was not requested', async () => {
+    const out = await redirectCli('http://inside.example/', (hostname) => (hostname === 'inside.example' ? [{ address: '10.0.0.5', family: 4 }] : PUBLIC));
+    expect(fetchSpy).toHaveBeenCalledWith('https://pub.example/', expect.anything());
+    expect(out).toContain('redirected (HTTP 302) to inside.example');
+    expect(out).toContain('not available - homepage not read: its host name, or the one it redirects to, resolves to a non-public address');
+    expect(out).not.toContain('homepage not fetched');
   });
 
   it('SEC-02 a page that redirects to a private host names that host', async () => {
@@ -358,6 +431,10 @@ describe('SEC-02 a refused host is reported as such', () => {
     });
     expect(report.findings[0]).toMatchObject({ code: 'crawler.control-failed', level: 'error' });
     expect(report.findings[0].detail).toContain('inside.example');
+    // A-HOP: the audited URL was requested, so the finding must not say otherwise.
+    expect(report.findings[0].detail).toContain('redirected (HTTP 302) to inside.example');
+    expect(report.findings[0].detail).not.toContain('was not requested');
+    expect(fetchSpy).toHaveBeenCalledWith('https://pub.example/', expect.anything());
   });
 
   it('SEC-02 an injected fetchImpl works without DNS once resolveHost is injected', async () => {

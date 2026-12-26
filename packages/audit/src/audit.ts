@@ -17,13 +17,17 @@ import { evaluateSiteChecks, scoreChecks, type ScoreReport } from '@agentmarkup/
 import { collectSiteEvidence, HOST_REFUSAL_REASONS, type CollectOptions } from './collect.js';
 import { countByLevel, worstLevel, type AuditFinding } from './findings.js';
 import { declaresSitemap, trimTrailingSlashes } from './linear-scan.js';
-import { raceAbort, safeFetch, type FetchOptions, type FetchResult, type HostResolver } from './net.js';
+import {
+  raceAbort,
+  safeFetch,
+  timerDelay,
+  type FetchOptions,
+  type FetchResult,
+  type HostResolver,
+} from './net.js';
 
 /** Default of `AuditOptions.deadlineMs`. */
 export const DEFAULT_AUDIT_DEADLINE_MS = 60_000;
-
-/** `setTimeout` fires at once for a longer delay. */
-const MAX_TIMER_MS = 2 ** 31 - 1;
 
 export interface AuditOptions {
   /** Limit for one request, redirects included. */
@@ -138,7 +142,7 @@ export async function audit(
     throw new RangeError('deadlineMs must be a positive number of milliseconds');
   }
   const run = new AbortController();
-  const timer = setTimeout(() => run.abort(), Math.min(deadlineMs, MAX_TIMER_MS));
+  const timer = setTimeout(() => run.abort(), timerDelay(deadlineMs));
   try {
     return await runAudit(targetUrl, options, run.signal);
   } finally {

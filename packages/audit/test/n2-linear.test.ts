@@ -14,9 +14,14 @@ import {
   visibleText,
 } from '../src/analyzers/site-checks.js';
 import type { FetchResult } from '../src/net.js';
+// Shared with core and the website: it judges growth between sizes, not one size
+// against a time budget, and sets this file's test timeout.
+import {
+  expectLinear as expectLinearGrowth,
+  expectLinearAsync,
+} from '../../core/test/helpers/linear.js';
+import { cpuNow } from './helpers/cpu-clock.js';
 
-const TEST_TIMEOUT_MS = 60_000;
-const BUDGET_MS = 1000;
 const DOUBLING_SIZES = [
   4096, 8192, 16_384, 32_768, 65_536, 131_072, 262_144, 524_288, 1_048_576,
 ];
@@ -42,26 +47,16 @@ const repeat = (unit: string, chars: number) =>
   unit.repeat(Math.ceil(chars / unit.length));
 
 /**
- * Grows the input step by step and stops at the first step over budget, so a
- * superlinear scan fails in seconds instead of hanging the run at 1 MiB (a
- * test timeout cannot interrupt a synchronous regex).
+ * Grows the input step by step and fails at the first step whose CPU time grew
+ * clearly faster than its size, so a superlinear scan fails in seconds instead of
+ * hanging the run at 1 MiB (a test timeout cannot interrupt a synchronous regex).
  */
 function expectLinear(
   make: (n: number) => string,
   run: (input: string) => unknown,
-  sizes = DOUBLING_SIZES
+  sizes: readonly number[] = DOUBLING_SIZES
 ) {
-  for (const n of sizes) {
-    const input = make(n);
-    const start = performance.now();
-    run(input);
-    const ms = performance.now() - start;
-    if (ms > BUDGET_MS) {
-      throw new Error(
-        `superlinear: ${ms.toFixed(0)} ms at ${input.length} chars (budget ${BUDGET_MS} ms)`
-      );
-    }
-  }
+  expectLinearGrowth(make, run, sizes, { now: cpuNow });
 }
 
 describe('N2 remote bodies are scanned in linear time', () => {
@@ -75,16 +70,14 @@ describe('N2 remote bodies are scanned in linear time', () => {
           analyzeCrawlerAccess(page(body), [{ agent: CRAWLER_AGENTS[0], result: page(body) }]),
         PAGE_SIZES
       );
-    },
-    TEST_TIMEOUT_MS
+    }
   );
 
   it.each(['<div id="root" ', '<div id="root">', "<main id='app'> ", '<div '])(
     'N2 empty-root check stays linear with doubling sizes: %j',
     (unit) => {
       expectLinear((n) => repeat(unit, n), (body) => analyzeJsDependence(page(body)));
-    },
-    TEST_TIMEOUT_MS
+    }
   );
 
   it.each(['<', '<head ', '<head>', '<script ', '<style ', '<>'])(
@@ -94,8 +87,7 @@ describe('N2 remote bodies are scanned in linear time', () => {
         (n) => repeat(unit, n),
         (body) => analyzeNotFoundHandling(page(body), page(body))
       );
-    },
-    TEST_TIMEOUT_MS
+    }
   );
 
   it.each<[string, (n: number) => string]>([
@@ -114,8 +106,7 @@ describe('N2 remote bodies are scanned in linear time', () => {
     (_name, make) => {
       expectLinear(make, (body) => analyzeMetadata(page(body)));
       expectLinear(make, (body) => analyzeMarkdown(page(body), text('')));
-    },
-    TEST_TIMEOUT_MS
+    }
   );
 
   it.each(['\n', ' \n', '\r', 'sitemap\n', 'sitemap '])(
@@ -125,8 +116,7 @@ describe('N2 remote bodies are scanned in linear time', () => {
         (n) => repeat(unit, n),
         (body) => analyzeSitemap(page('', 'application/xml'), text(body))
       );
-    },
-    TEST_TIMEOUT_MS
+    }
   );
 
   // `.` does not match U+2028, so `\s*(.+)$` retried every split of the spaces.
@@ -143,8 +133,7 @@ describe('N2 remote bodies are scanned in linear time', () => {
         (body) => analyzeRobots(text(body)),
         DOUBLING_SIZES.filter((n) => n <= 262_144)
       );
-    },
-    TEST_TIMEOUT_MS
+    }
   );
 
   const comments = (count: number) => `${'<!-- a -->'.repeat(count)}\nUser-agent: *\n`;
@@ -157,11 +146,12 @@ describe('N2 remote bodies are scanned in linear time', () => {
     'N2 HTML-body sniffing is not exponential in the number of comments: %s',
     (_name, run) => {
       expectLinear(comments, run, [20, 24, 28, 32, 60, 5000]);
-      expectLinear((n) => repeat('<!-- a ', n), run, [4096, 65_536]);
-      expectLinear((n) => `<!doctype${' '.repeat(n)}`, run, [4096, 65_536]);
+      // Every size, so that growth shows between two small ones. With 4 KB and 64 KB
+      // only, the first is barely measurable and a quadratic scan costs seconds at the second.
+      expectLinear((n) => repeat('<!-- a ', n), run);
+      expectLinear((n) => `<!doctype${' '.repeat(n)}`, run);
       expect(isRealTextResource(text(comments(60)))).toBe(true);
-    },
-    TEST_TIMEOUT_MS
+    }
   );
 
   it('N2 a comment ends at its first -->', () => {
@@ -184,27 +174,26 @@ describe('N2 llms.txt link validation is linear', () => {
     'N2 analyzeMachineReadable(llms.txt) stays linear with doubling sizes: %j',
     (_name, make) => {
       expectLinear(make, (body) => analyzeMachineReadable(page(''), text(body)));
-    },
-    TEST_TIMEOUT_MS
+    }
   );
 
-  it(
-    'N2 audit() is not held past its deadline by a hostile llms.txt',
-    async () => {
-      for (const n of [16_384, 65_536, 1_048_576]) {
-        const start = performance.now();
+  it('N2 audit() is not held past its deadline by a hostile llms.txt', async () => {
+    // The checks run after the last request, where the deadline cannot stop them.
+    const deadlineMs = 1000;
+    await expectLinearAsync(
+      (n) => text('['.repeat(n)),
+      async (llms) => {
         const report = await audit('https://example.com/', {
           fetchedAt: 'x',
-          deadlineMs: 1000,
-          fetchImpl: async (url) =>
-            url.endsWith('/llms.txt') ? text('['.repeat(n)) : page('<title>t</title>'),
+          deadlineMs,
+          fetchImpl: async (url) => (url.endsWith('/llms.txt') ? llms : page('<title>t</title>')),
         });
-        expect(performance.now() - start).toBeLessThan(BUDGET_MS);
         expect(report.findings.map((f) => f.code)).toContain('llms.invalid');
-      }
-    },
-    TEST_TIMEOUT_MS
-  );
+      },
+      [16_384, 65_536, 262_144, 1_048_576],
+      { ceilingMs: deadlineMs, now: cpuNow }
+    );
+  });
 });
 
 describe('N2 pages with more than 1 MB of markup', () => {

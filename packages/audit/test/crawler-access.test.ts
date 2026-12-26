@@ -95,6 +95,60 @@ describe('analyzeCrawlerAccess', () => {
     expect(findings[0].evidence).toContain(String(status));
   });
 
+  // A-HOP: the same error means two things, told apart by the status of the answer before it.
+  it('A-HOP a host refused before the first request was not requested', () => {
+    const [found, ...rest] = analyzeCrawlerAccess(
+      result({
+        requestedUrl: 'https://inside.example/',
+        finalUrl: 'https://inside.example/',
+        status: null,
+        ok: false,
+        body: null,
+        blocked: true,
+        error: 'host-resolves-to-non-public-address',
+      }),
+      []
+    );
+    expect(rest).toHaveLength(0);
+    expect(found).toMatchObject({
+      code: 'crawler.control-failed',
+      level: 'error',
+      title: 'Host resolves to a non-public address',
+      evidence: 'browser control: status=none error=host-resolves-to-non-public-address',
+    });
+    expect(found.detail).toContain('The host name inside.example resolves to an address that is not on the public internet');
+    expect(found.detail).toContain('the page was not requested');
+    expect(found.fix).toContain('Audit a public host name.');
+  });
+
+  it.each([301, 302, 307, 308])('A-HOP a host refused on a redirect hop (HTTP %i) was requested and redirected', (status) => {
+    const [found, ...rest] = analyzeCrawlerAccess(
+      result({
+        requestedUrl: 'https://pub.example/',
+        finalUrl: 'http://inside.example/admin',
+        status,
+        ok: false,
+        headers: { location: 'http://inside.example/admin' },
+        body: null,
+        blocked: true,
+        error: 'host-resolves-to-non-public-address',
+      }),
+      []
+    );
+    expect(rest).toHaveLength(0);
+    expect(found).toMatchObject({
+      code: 'crawler.control-failed',
+      level: 'error',
+      title: 'Redirect target resolves to a non-public address',
+      evidence: `browser control: status=${status} error=host-resolves-to-non-public-address`,
+    });
+    expect(found.detail).toContain(`The audited URL redirected (HTTP ${status}) to inside.example, which resolves to an address that is not on the public internet`);
+    expect(found.detail).toContain('the redirect was not followed');
+    expect(found.detail).not.toContain('was not requested');
+    expect(found.fix).not.toContain('Audit a public host name');
+    expect(found.fix).toContain('198.18.0.0/15');
+  });
+
   it('does not draw a conclusion when the crawler probe itself errors (including non-network errors)', () => {
     const findings = analyzeCrawlerAccess(result({ status: 200 }), [
       { agent: gptbot, result: result({ status: null, ok: false, error: 'timeout' }) },

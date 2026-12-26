@@ -16,6 +16,15 @@ import { lookup as dnsLookup } from 'node:dns/promises';
 const DEFAULT_TIMEOUT_MS = 10_000;
 const DEFAULT_MAX_BYTES = 5 * 1024 * 1024;
 const MAX_REDIRECTS = 5;
+const MAX_TIMER_MS = 2 ** 31 - 1;
+
+/**
+ * The delay to hand to `setTimeout`: above 2^31-1 ms (24.8 days) Node fires the
+ * timer after 1 ms, which would turn a very long timeout into the shortest one.
+ */
+export function timerDelay(ms: number): number {
+  return Math.min(ms, MAX_TIMER_MS);
+}
 
 export interface FetchOptions {
   userAgent: string;
@@ -298,6 +307,15 @@ async function readBounded(
 }
 
 /**
+ * Releases a body nobody reads. Raced against `signal` because a stream's
+ * `cancel()` may never settle, and that wait must end with the timeout too.
+ */
+function discardBody(response: Response, signal: AbortSignal): Promise<void> {
+  const cancelled = Promise.resolve(response.body?.cancel()).catch(() => undefined);
+  return raceAbort(cancelled, signal);
+}
+
+/**
  * Fetch a URL with a spoofed user-agent, manual redirects re-checked per hop
  * (see the file header for what the check covers), one timeout for the whole
  * call, and a size bound.
@@ -329,7 +347,10 @@ export async function safeFetch(
   if (outer?.aborted) return { ...base, error: 'deadline-exceeded' };
   // The abort reason is the error the result reports.
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort('timeout'), options.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+  const timer = setTimeout(
+    () => controller.abort('timeout'),
+    timerDelay(options.timeoutMs ?? DEFAULT_TIMEOUT_MS)
+  );
   const onOuterAbort = () => controller.abort('deadline-exceeded');
   outer?.addEventListener('abort', onOuterAbort, { once: true });
   try {
@@ -420,7 +441,7 @@ async function followRedirects(
             error: 'blocked-by-ssrf-rules',
           };
         }
-        await response.body?.cancel().catch(() => undefined);
+        await discardBody(response, signal);
         currentUrl = nextUrl.toString();
         redirect = { finalUrl: currentUrl, status: response.status, headers, redirects: hop };
         continue;
@@ -433,7 +454,7 @@ async function followRedirects(
         body = read.text;
         bodyBytes = read.bytes;
       } else {
-        await response.body?.cancel().catch(() => undefined);
+        await discardBody(response, signal);
       }
 
       return {

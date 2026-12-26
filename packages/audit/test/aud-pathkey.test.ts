@@ -3,23 +3,16 @@ import { audit } from '../src/audit.js';
 import { extractLinks, findPortfolioItemPages } from '../src/clients.js';
 import { discoverAgencyClients } from '../src/discover-clients.js';
 import type { FetchResult } from '../src/net.js';
+// Shared with core and the website: it judges growth between sizes, not one size
+// against a time budget, and sets this file's test timeout.
+import { expectLinearAsync } from '../../core/test/helpers/linear.js';
+import { cpuNow } from './helpers/cpu-clock.js';
 
-const TEST_TIMEOUT_MS = 60_000;
-const BUDGET_MS = 1000;
 const SLASH_RUNS = [5000, 10_000, 20_000, 40_000, 80_000, 160_000, 320_000, 640_000];
 
-/** Stops at the first size over budget: a timeout cannot interrupt a regex. */
-async function expectLinear(run: (slashes: string) => unknown) {
-  for (const n of SLASH_RUNS) {
-    const slashes = '/'.repeat(n);
-    const start = performance.now();
-    await run(slashes);
-    const ms = performance.now() - start;
-    if (ms > BUDGET_MS) {
-      throw new Error(`superlinear: ${ms.toFixed(0)} ms at ${n} slashes (budget ${BUDGET_MS} ms)`);
-    }
-  }
-}
+/** Times `run` on growing runs of slashes: a timeout cannot interrupt a regex. */
+const expectLinear = (run: (slashes: string) => unknown) =>
+  expectLinearAsync((n) => '/'.repeat(n), async (slashes) => run(slashes), SLASH_RUNS, { now: cpuNow });
 
 function fetched(url: string, finalUrl = url): FetchResult {
   return {
@@ -47,8 +40,7 @@ describe('AUD-PATHKEY trailing slashes are trimmed in linear time', () => {
         expect(items.length).toBe(1);
         expect(items[0] === href).toBe(true);
       });
-    },
-    TEST_TIMEOUT_MS
+    }
   );
 
   it(
@@ -67,8 +59,7 @@ describe('AUD-PATHKEY trailing slashes are trimmed in linear time', () => {
         // Read once as an index page, then skipped as an item page: both go through pathKey.
         expect(discovery.pagesFetched.map((page) => page.role)).toEqual(['homepage', 'portfolio']);
       });
-    },
-    TEST_TIMEOUT_MS
+    }
   );
 
   it(
@@ -87,8 +78,7 @@ describe('AUD-PATHKEY trailing slashes are trimmed in linear time', () => {
         });
         expect(requested.includes(`${finalUrl}.md`)).toBe(true);
       });
-    },
-    TEST_TIMEOUT_MS
+    }
   );
 
   it(
@@ -106,8 +96,7 @@ describe('AUD-PATHKEY trailing slashes are trimmed in linear time', () => {
         });
         expect(requested.includes(`${target}/robots.txt`)).toBe(true);
       });
-    },
-    TEST_TIMEOUT_MS
+    }
   );
 
   it('AUD-PATHKEY trailing slash still does not matter for skip', () => {

@@ -4,6 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { audit, type AuditReport } from '../src/audit.js';
 import { run } from '../src/cli.js';
+import { createHostGate, fetchResource } from '../src/collect.js';
 import { safeFetch, type FetchResult, type HostResolver } from '../src/net.js';
 import { renderText } from '../src/report.js';
 
@@ -136,6 +137,28 @@ describe('PERF-01 safeFetch timeout and outer signal', () => {
     expect(seen.value).toMatchObject({ error: 'timeout' });
   });
 
+  // A-CANCEL: a body whose cancel() never settles must not outlive the timeout.
+  it.each<[string, () => Response, boolean]>([
+    [
+      'a redirect answer',
+      () => new Response(new ReadableStream({ cancel: () => never<void>() }), { status: 302, headers: { location: '/next' } }),
+      true,
+    ],
+    ['an answer whose body is not read', () => new Response(new ReadableStream({ cancel: () => never<void>() })), false],
+  ])('A-CANCEL safeFetch times out when cancelling the body of %s never settles', async (_label, answer, readBody) => {
+    const fetchSpy = vi.fn(async () => answer());
+    vi.stubGlobal('fetch', fetchSpy);
+    const seen = watch(
+      safeFetch('https://pub.example/', { userAgent: 'x', timeoutMs: 100, readBody, resolveHost })
+    );
+    await vi.advanceTimersByTimeAsync(99);
+    expect(seen.value).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(seen.value).toMatchObject({ error: 'timeout' });
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('PERF-01 safeFetch honours an outer signal', async () => {
     const fetchSpy = vi.fn(() => never<Response>());
     vi.stubGlobal('fetch', fetchSpy);
@@ -204,5 +227,126 @@ describe('PERF-01 command line and text report', () => {
     };
     expect(renderText(report)).not.toContain('run deadline reached');
     expect(renderText({ ...report, deadlineExceeded: true })).toContain('run deadline reached');
+  });
+});
+
+// R-CANCEL-COLLECT: the collector waits on the body too. Its default transport is the
+// global fetch, so a body whose cancel() or read never settles must end with the timeout.
+describe('R-CANCEL-COLLECT fetchResource waits on a response body', () => {
+  const stuckCancel = () => new ReadableStream({ cancel: () => never<void>() });
+  const redirect = (location?: string) => () =>
+    new Response(stuckCancel(), { status: 302, headers: location ? { location } : {} });
+
+  it.each<[string, () => Response, number | undefined]>([
+    ['a redirect that is followed', redirect('/next'), undefined],
+    ['a redirect that is the answer', redirect('/next'), 0],
+    ['a redirect without a Location', redirect(), undefined],
+    ['a redirect to a refused URL', redirect('http://localhost/'), undefined],
+  ])('R-CANCEL-COLLECT times out when cancelling the body of %s never settles', async (_label, answer, maxRedirects) => {
+    const fetchImpl = vi.fn(async () => answer());
+    const seen = watch(
+      fetchResource('https://pub.example/', { perFetchMs: 100, deadlineMs: 1000, minGapMs: 0, resolveHost, fetchImpl, maxRedirects })
+    );
+    await vi.advanceTimersByTimeAsync(99);
+    expect(seen.value).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(seen.value).toBeDefined();
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('R-CANCEL-COLLECT a followed redirect whose body cannot be cancelled reports a timeout', async () => {
+    const seen = watch(
+      fetchResource('https://pub.example/', {
+        perFetchMs: 100, deadlineMs: 1000, minGapMs: 0, resolveHost, fetchImpl: async () => redirect('/next')(),
+      })
+    );
+    await vi.advanceTimersByTimeAsync(100);
+    expect(seen.value).toMatchObject({ status: 0, error: 'Request timed out.' });
+  });
+
+  it('R-CANCEL-COLLECT a body whose read never settles times out and keeps the status', async () => {
+    const fetchImpl = vi.fn(async () => new Response(new ReadableStream({ pull: () => never<void>() }), { status: 200 }));
+    const seen = watch(
+      fetchResource('https://pub.example/', { perFetchMs: 100, deadlineMs: 1000, minGapMs: 0, resolveHost, fetchImpl })
+    );
+    await vi.advanceTimersByTimeAsync(99);
+    expect(seen.value).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(seen.value).toMatchObject({ status: 200, body: null, error: 'Request timed out.' });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('R-CANCEL-COLLECT audit() with score returns when the global fetch never settles a body cancel', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => redirect('/next')()));
+    const seen = watch(
+      audit('https://pub.example/', {
+        fetchedAt: FETCHED_AT, deadlineMs: 2000, timeoutMs: 100, score: true, resolveHost, collect: { minGapMs: 0 },
+      })
+    );
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(seen.value?.score).toMatchObject({ analysisStatus: 'blocked' });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+// A-TIMER: Node fires a timer after 1 ms when its delay is above 2^31-1 ms, so an
+// unclamped "--timeout 3000000000" would act like "--timeout 1". Real timers: the
+// overflow is Node's behaviour, and the stubs answer after 50 real milliseconds.
+describe('A-TIMER delays above the setTimeout limit', () => {
+  const OVER_LIMIT_MS = 2 ** 31;
+  const after50ms = <T>(value: () => T | Promise<T>) =>
+    new Promise<T>((resolve) => setTimeout(() => resolve(value()), 50));
+
+  beforeEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('A-TIMER safeFetch with timeoutMs 2**31 waits for a transport that answers after 50 ms', async () => {
+    vi.stubGlobal('fetch', () => after50ms(() => new Response('late but fine')));
+    const result = await safeFetch('https://pub.example/', { userAgent: 'x', timeoutMs: OVER_LIMIT_MS, resolveHost });
+    expect(result).toMatchObject({ status: 200, body: 'late but fine' });
+    expect(result.error).toBeUndefined();
+  });
+
+  it.each<[string, boolean, boolean]>([
+    ['a lookup that takes 50 ms', true, false],
+    ['a transport that answers after 50 ms', false, true],
+  ])('A-TIMER fetchResource with limits of 2**31 ms waits for %s', async (_label, slowLookup, slowFetch) => {
+    const answer = () => new Response('late but fine', { headers: { 'content-type': 'text/plain' } });
+    const resource = await fetchResource('https://pub.example/', {
+      perFetchMs: OVER_LIMIT_MS,
+      deadlineMs: OVER_LIMIT_MS,
+      minGapMs: 0,
+      resolveHost: (hostname) => (slowLookup ? after50ms(() => resolveHost(hostname)) : resolveHost(hostname)),
+      fetchImpl: (_url, init) =>
+        new Promise<Response>((resolve, reject) => {
+          init.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+          void (slowFetch ? after50ms(answer) : Promise.resolve(answer())).then(resolve);
+        }),
+    });
+    expect(resource).toMatchObject({ status: 200, body: 'late but fine' });
+    expect(resource.error).toBeUndefined();
+  });
+
+  // The run deadline is the one clamped timer the cases above do not reach.
+  it('A-TIMER audit() with deadlineMs 2**31 waits for a fetch that answers after 50 ms', async () => {
+    const report = await audit('https://pub.example/', {
+      fetchedAt: FETCHED_AT,
+      deadlineMs: OVER_LIMIT_MS,
+      fetchImpl: (url) => after50ms(() => page(url)),
+    });
+    expect(report.deadlineExceeded).toBeUndefined();
+    expect(report.findings.map((finding) => finding.evidence ?? '').join('\n')).not.toContain('deadline-exceeded');
+  });
+
+  it('A-TIMER a host gap above the limit is not cut to 1 ms', async () => {
+    // Fake timers copy the overflow, and leave no 24-day timer behind.
+    vi.useFakeTimers();
+    const gate = createHostGate(OVER_LIMIT_MS);
+    await gate.wait('pub.example');
+    const second = watch(gate.wait('pub.example'));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(second.value).toBeUndefined();
   });
 });

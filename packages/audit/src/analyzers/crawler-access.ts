@@ -61,13 +61,23 @@ export function analyzeCrawlerAccess(
 
   if (control.error === NON_PUBLIC_HOST_ERROR) {
     const host = new URL(control.finalUrl).hostname;
+    // A 3xx status is the answer of the audited URL: the refused host is where it points.
+    const redirected = controlClass === 3;
+    const resolver =
+      'the DNS resolver on this machine is answering with a private or reserved address, as some VPN and proxy clients do (198.18.0.0/15): turn that off or run the audit elsewhere.';
     findings.push({
       code: 'crawler.control-failed',
       level: 'error',
-      title: 'Host resolves to a non-public address',
-      detail: `The host name ${host} resolves to an address that is not on the public internet, so the page was not requested and nothing about it was checked.`,
+      title: redirected
+        ? 'Redirect target resolves to a non-public address'
+        : 'Host resolves to a non-public address',
+      detail: redirected
+        ? `The audited URL redirected (HTTP ${control.status}) to ${host}, which resolves to an address that is not on the public internet, so the redirect was not followed and nothing about the page was checked.`
+        : `The host name ${host} resolves to an address that is not on the public internet, so the page was not requested and nothing about it was checked.`,
       evidence: `browser control: status=${control.status ?? 'none'} error=${control.error}`,
-      fix: 'Audit a public host name. If the site is public, the DNS resolver on this machine is answering with a private or reserved address, as some VPN and proxy clients do (198.18.0.0/15): turn that off or run the audit elsewhere.',
+      fix: redirected
+        ? `Check where the audited URL redirects. If ${host} is a public site, ${resolver}`
+        : `Audit a public host name. If the site is public, ${resolver}`,
     });
     return findings;
   }

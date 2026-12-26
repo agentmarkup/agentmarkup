@@ -69,6 +69,26 @@ describe('cli argument handling', () => {
     }
   });
 
+  it('A-NEWLINE a line break inside an unknown option stays on the error line', async () => {
+    const c = capture();
+    expect(await run(['--x\nFAKE: all checks passed'], c.ctx)).toBe(2);
+    const text = c.err.join('');
+    expect(text).toContain('--x\\x0aFAKE: all checks passed');
+    // One line and its final line break: nothing from argv starts a line of its own.
+    expect(text.split('\n')).toEqual([expect.stringMatching(/^agentmarkup-audit: /), '']);
+  });
+
+  it('A-NEWLINE the help text after "missing <url>" keeps its own lines', async () => {
+    const c = capture();
+    expect(await run([], c.ctx)).toBe(2);
+    const help = await (async () => {
+      const h = capture();
+      await run(['--help'], h.ctx);
+      return h.out.join('');
+    })();
+    expect(c.err.join('')).toBe(`agentmarkup-audit: missing <url>\n\n${help}\n`);
+  });
+
   it('audits the requested path and fails on a missing page even when the root works', async () => {
     const c = capture();
     const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
