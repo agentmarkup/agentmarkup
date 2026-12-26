@@ -125,7 +125,7 @@ const evidence = await collectSiteEvidence('https://example.com', {
 
 ### Behaviour changes
 
-After 0.3.2:
+Since 0.4.0:
 
 - `collectSiteEvidence`, `fetchResource`, `refetchUnverified` and `discoverAgencyClients` resolve host names even when you inject `fetchImpl`, and so does the `score` pass of `audit` with `collect.fetchImpl`. Code that replays recorded pages or runs offline must now inject `resolveHost` too, as shown above. Without it, no request is made and the resource has `status: 0` and the error `Host name could not be resolved.`
 - A host name that resolves to a non-public address is refused. `audit` reports it as an error, so the command exits with `1`.

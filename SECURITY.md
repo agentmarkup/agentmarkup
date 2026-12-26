@@ -6,13 +6,13 @@ Security fixes are applied to the latest published release line of each package.
 
 | Package | Supported line |
 | --- | --- |
-| `@agentmarkup/core` | 0.9.x |
-| `@agentmarkup/vite` | 0.9.x |
-| `@agentmarkup/astro` | 0.9.x |
-| `@agentmarkup/next` | 0.9.x |
-| `@agentmarkup/nuxt` | 0.9.x |
-| `@agentmarkup/cli` | 0.9.x |
-| `@agentmarkup/audit` | 0.3.x |
+| `@agentmarkup/core` | 0.10.x |
+| `@agentmarkup/vite` | 0.10.x |
+| `@agentmarkup/astro` | 0.10.x |
+| `@agentmarkup/next` | 0.10.x |
+| `@agentmarkup/nuxt` | 0.10.x |
+| `@agentmarkup/cli` | 0.10.x |
+| `@agentmarkup/audit` | 0.4.x |
 
 Any line older than the one listed for a package is not supported.
 
