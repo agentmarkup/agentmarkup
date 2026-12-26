@@ -95,6 +95,85 @@ The file is created when it is missing. Text outside the markers is kept, a late
 
 Codex reads `AGENTS.md`. Recent versions of Claude Code read it only when the project has no `CLAUDE.md`. Where there is one, `init` says so, and you add the line `@AGENTS.md` to `CLAUDE.md` yourself. `init` never edits `CLAUDE.md`.
 
+## Connector for coding agents (MCP)
+
+`agentmarkup mcp` starts a local MCP server that gives a coding agent the check and two generators as tools it can call. It talks over stdin and stdout, so it works only for agents that run on the same machine as your files, such as Claude Code, Codex or Cursor. There is no hosted or remote version.
+
+```bash
+npx -y @agentmarkup/cli@0.9.1 mcp
+```
+
+You do not normally run this yourself: the agent's client starts it from the setup below. Started by hand in a terminal, it prints one line on stderr that says what it is, then waits for protocol messages on stdin. It exits with code `0` when stdin closes, and Ctrl+C stops it.
+
+### Tools
+
+| Tool | What it returns | Writes files |
+|---|---|---|
+| `check_site_files` | The findings of `check` without a config for one folder: one line per error or warning, then a status line such as `FAILED: 1 page(s), 3 error(s), 4 warning(s)`. | Never |
+| `generate_llms_txt` | The text of an `llms.txt` built from `site`, `name`, an optional `description` and `sections` of links. | Never |
+| `ai_crawler_robots_rules` | The text of a `robots.txt` with the given AI crawler rules in the managed block. Rules already in `existing_robots_txt` are kept. Crawler names are written as given. | Never |
+
+The two generators return text and read no files. Saving that text is up to the agent, and `generate` is still the command that writes files. No tool makes a network request. Arguments a tool cannot use come back as a tool error with a one-line reason.
+
+`check_site_files` lists at most 200 findings and counts the rest, with errors listed first when it has to cut. A finding longer than 500 characters is cut. A page finding ends with the page path in brackets, such as `(/guide)` for `guide/index.html`. Findings about `llms.txt` and `robots.txt` name the file in their text.
+
+`generate_llms_txt` accepts 1 to 50 sections of up to 500 entries each. Every section and every entry needs a title, and `site` is a URL without a query or fragment.
+
+`ai_crawler_robots_rules` returns a tool error instead of a file when a requested `disallow` would have no effect. That is the case when the file already has `Allow: /` for the same crawler outside the managed block, because an `Allow` wins over an equal `Disallow`. The error names the crawler. Remove or change that rule in `existing_robots_txt` and call the tool again. Without `existing_robots_txt` the file starts with `User-agent: *` and `Allow: /`, so a `disallow` for `*` needs a `robots.txt` of your own.
+
+### What the server may read
+
+- `check_site_files` takes one argument, `directory`: an absolute path, or a path relative to the root. The root is the folder given with `--root <dir>`. Without `--root` it is the working directory the server was started in.
+- A folder outside the root is refused, also when a symbolic link inside the root points to it.
+- The tool passes over linked folders and linked HTML files. It refuses the folder when `llms.txt`, `robots.txt` or the Markdown copy of a page is a symbolic link or lies behind one, wherever the link points. A folder with a non-empty `llms.txt` is also refused when a symbolic link in it leads outside the folder or to nothing. The refusal names the link.
+- A refusal for a path outside the root says the same whether a folder, a file or nothing is at that path.
+- One call is limited to 5,000 HTML files, to 8 MiB for one file it reads and 64 MiB for all of them together, and to a folder of 50,000 files and folders. A folder over a limit is refused, not checked in part, so point the tool at the build output folder and not at a project root.
+- A check that runs longer than 20 seconds is stopped and refused.
+- The server never loads an agentmarkup config. A config is a JavaScript file, and here the agent chooses the folder. So the tool runs the same check as `check <dir>` where there is no config: it validates only the files that are present. To compare the output against your config, run `agentmarkup check` in a terminal, or have the agent run it.
+
+### Setup
+
+Each snippet names an exact CLI version. `npx` runs that version from the project if the project already has it installed, and otherwise downloads it from the npm registry your npm is set up for. To run a copy that does not depend on the project folder, install it once with `npm install -g @agentmarkup/cli@0.9.1` and use the command `agentmarkup` with the argument `mcp` in place of `npx` and its arguments. `check_site_files` needs Node.js 20.6 or later.
+
+**Claude Code.** For one project, put this in `.mcp.json` at the project root:
+
+```json
+{
+  "mcpServers": {
+    "agentmarkup": {
+      "command": "npx",
+      "args": ["-y", "@agentmarkup/cli@0.9.1", "mcp"]
+    }
+  }
+}
+```
+
+Or let Claude Code write that file:
+
+```bash
+claude mcp add --scope project agentmarkup -- npx -y @agentmarkup/cli@0.9.1 mcp
+```
+
+Without `--scope project`, the server is added for you alone in the current project and no file in the project changes. The [agentmarkup plugin for Claude Code](https://github.com/agentmarkup/agentmarkup/tree/main/plugins/agentmarkup) bundles the same server, so with the plugin installed you can skip this step.
+
+**Codex.**
+
+```bash
+codex mcp add agentmarkup -- npx -y @agentmarkup/cli@0.9.1 mcp
+```
+
+This adds the server to `config.toml` in your Codex home folder:
+
+```toml
+[mcp_servers.agentmarkup]
+command = "npx"
+args = ["-y", "@agentmarkup/cli@0.9.1", "mcp"]
+```
+
+**Cursor.** Put the same JSON as for Claude Code in `.cursor/mcp.json` in the project.
+
+None of these snippets sets `--root`, so the root is the folder the client starts the server in. If a check of your project is refused as outside the root, add `--root` and the path of the project to the arguments, for example `"args": ["-y", "@agentmarkup/cli@0.9.1", "mcp", "--root", "/path/to/project"]`.
+
 ## Commands
 
 | Command | What it does | Exit code |
@@ -105,8 +184,9 @@ Codex reads `AGENTS.md`. Recent versions of Claude Code read it only when the pr
 | `init [dir] --site <url> --agents-md` | Also adds the note for coding agents to `AGENTS.md` in the working directory. | As `init`, and `1` if `AGENTS.md` cannot be read or has a begin marker without an end marker. |
 | `init [dir] --site <url> --dry-run` | Prints that config to stdout and writes nothing. | `0`, or `1` if `dir` is missing or has no HTML pages, or a file cannot be read. |
 | `check [outDir]` | Reads the built files and reports validation findings without writing. | `1` on errors, or on warnings with `--strict`. Otherwise `0`. |
+| `mcp [--root <dir>]` | Serves `check_site_files`, `generate_llms_txt` and `ai_crawler_robots_rules` to a coding agent as a local MCP server on stdin and stdout. Writes no files and loads no config. | `0` when stdin closes, or `1` if the root is not an existing directory. |
 
-Run one command per output directory. Extra directories, unknown options and options that belong to another command (such as `generate --strict` or `check --dry-run`) exit with code `2` before the CLI loads your config or writes files. So do `init` without a valid `--site` and `check` with neither a config nor a directory.
+Run one command per output directory. Extra directories, unknown options and options that belong to another command (such as `generate --strict` or `check --dry-run`) exit with code `2` before the CLI loads your config or writes files. So do `init` without a valid `--site`, `check` with neither a config nor a directory, and `mcp` with a directory argument.
 
 With a config, `check` warns about missing configured manifests, Agent Cards, JSON-LD types and Markdown mirrors, including pages outside the manifest. It also checks the configured crawler rules in `robots.txt` and the `Content-Signal` path and directives in `_headers`. An empty `llms.txt`, `llms-full.txt` or Agent Card fails validation even without `--strict`.
 
@@ -123,6 +203,7 @@ For framework exports, run `agentmarkup check out --strict` (Next.js) or `agentm
 - `--name <text>` - (init) site name.
 - `--agents-md` - (init) also add a note for coding agents to `AGENTS.md`. With `--dry-run` nothing is written.
 - `--force` - (init) overwrite an existing config. An older `agentmarkup.config.js` or `.cjs` is kept, and the new `.mjs` file takes precedence over it.
+- `--root <dir>` - (mcp) the only folder the server may check. Defaults to the working directory.
 - `-h, --help`, `-v, --version`.
 
 ### Output directory resolution

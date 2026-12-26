@@ -1,5 +1,6 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
+import type { Readable, Writable } from 'node:stream';
 import { printReport, sanitizeForTerminal } from '@agentmarkup/core';
 import {
   isAbsoluteHttpUrl,
@@ -9,6 +10,7 @@ import {
 } from './config.js';
 import { AGENT_NOTE, AGENT_NOTE_FILE, mergeAgentNote } from './agent-note.js';
 import { createConfig, INIT_CONFIG_FILE } from './init.js';
+import { runMcp } from './mcp.js';
 import {
   checkStaticOutputWithoutConfig,
   processStaticOutput,
@@ -22,6 +24,7 @@ Usage:
   agentmarkup generate [outDir] [options]   Inject + write llms.txt, markdown mirrors, JSON-LD, robots.txt, _headers
   agentmarkup check    [outDir] [options]   Validate the files already on disk (CI gate); never writes
   agentmarkup init     [dir] --site <url>   Write agentmarkup.config.mjs in the cwd from the HTML in dir (default ".")
+  agentmarkup mcp      [--root <dir>]       Serve the check and the generators to a coding agent as a local MCP server on stdio
 
 Options:
   --config <path>   Path to an agentmarkup config (.mjs/.js/.cjs). Defaults to agentmarkup.config.* in the cwd.
@@ -32,6 +35,7 @@ Options:
   --name <text>     (init only) Site name. Defaults to the homepage og:site_name, its <title>, then the hostname.
   --force           (init only) Overwrite an existing config.
   --agents-md       (init only) Also add a note for coding agents to AGENTS.md in the cwd.
+  --root <dir>      (mcp only) The only folder the server may check. Defaults to the cwd.
   -h, --help        Show this help.
   -v, --version     Show the CLI version.
 
@@ -51,17 +55,19 @@ interface ParsedArgs {
   name?: string;
   force: boolean;
   agentsMd: boolean;
+  root?: string;
   help: boolean;
   version: boolean;
 }
 
 const VALUE_OPTIONS: Record<
   string,
-  { key: 'configPath' | 'site' | 'name'; label: string }
+  { key: 'configPath' | 'site' | 'name' | 'root'; label: string }
 > = {
   '--config': { key: 'configPath', label: 'path' },
   '--site': { key: 'site', label: 'URL' },
   '--name': { key: 'name', label: 'text' },
+  '--root': { key: 'root', label: 'directory' },
 };
 
 export function parseArgs(argv: string[]): ParsedArgs {
@@ -99,11 +105,16 @@ export function parseArgs(argv: string[]): ParsedArgs {
         parsed.agentsMd = true;
         break;
       default: {
-        const [, flag, inline] = arg.match(/^(--(?:config|site|name))(?:=([\s\S]*))?$/) ?? [];
+        const [, flag, inline] = arg.match(/^(--(?:config|site|name|root))(?:=([\s\S]*))?$/) ?? [];
         if (flag) {
-          const value = (inline ?? argv[++i])?.trim();
-          if (!value || (inline === undefined && value.startsWith('-'))) {
+          const raw = inline ?? argv[++i];
+          // The root is a boundary: it is the folder that was named, to the letter, and named once.
+          const value = flag === '--root' ? raw : raw?.trim();
+          if (!value?.trim() || (inline === undefined && value.startsWith('-'))) {
             throw new Error(`${flag} requires a ${VALUE_OPTIONS[flag].label} argument`);
+          }
+          if (flag === '--root' && parsed.root !== undefined) {
+            throw new Error('--root was given more than once');
           }
           parsed[VALUE_OPTIONS[flag].key] = value;
         } else if (arg.startsWith('-')) {
@@ -117,6 +128,25 @@ export function parseArgs(argv: string[]): ParsedArgs {
 
   parsed.command = positionals[0];
   parsed.outDir = positionals[1];
+  if (parsed.command === 'mcp') {
+    if (positionals.length > 1) {
+      throw new Error('mcp takes no directory argument. Pass the folder with --root <dir>');
+    }
+    const foreign = (
+      [
+        ['dryRun', '--dry-run is only supported by generate and init'],
+        ['strict', '--strict is only supported by check'],
+        ['configPath', '--config is only supported by generate and check'],
+        ['site', '--site is only supported by init'],
+        ['name', '--name is only supported by init'],
+        ['force', '--force is only supported by init'],
+        ['agentsMd', '--agents-md is only supported by init'],
+      ] as const
+    ).find(([option]) => parsed[option]);
+    if (foreign) throw new Error(foreign[1]);
+  } else if (parsed.command && parsed.root !== undefined) {
+    throw new Error('--root is only supported by mcp');
+  }
   if (positionals.length > 2) {
     throw new Error('Expected at most one output directory');
   }
@@ -148,7 +178,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
  */
 export async function run(
   argv: string[],
-  options: { cwd?: string; version?: string } = {}
+  options: { cwd?: string; version?: string; stdin?: Readable; stdout?: Writable } = {}
 ): Promise<number> {
   const cwd = options.cwd ?? process.cwd();
 
@@ -177,6 +207,17 @@ export async function run(
 
   if (args.command === 'init') {
     return runInit(args, cwd);
+  }
+
+  if (args.command === 'mcp') {
+    // The streams are options so tests can drive the server without a subprocess.
+    return runMcp({
+      root: args.root,
+      cwd,
+      version: options.version ?? '0.0.0',
+      stdin: options.stdin ?? process.stdin,
+      stdout: options.stdout ?? process.stdout,
+    });
   }
 
   if (args.command !== 'generate' && args.command !== 'check') {

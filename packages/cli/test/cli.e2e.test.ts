@@ -790,6 +790,21 @@ describe('@agentmarkup/cli init', () => {
     [['generate', 'site', ...SITE], '--site is only'],
     [['check', 'site', '--force'], '--force is only'],
     [['check', 'site', '--name', 'X'], '--name is only'],
+    [['mcp', 'site'], 'Pass the folder with --root <dir>'],
+    [['mcp', 'site', 'second'], 'Pass the folder with --root <dir>'],
+    [['mcp', '--root'], '--root requires a directory'],
+    [['mcp', '--root='], '--root requires a directory'],
+    [['mcp', '--dry-run'], '--dry-run is only supported by generate and init'],
+    [['mcp', '--strict'], '--strict is only supported by check'],
+    [['mcp', '--config', 'x.mjs'], '--config is only supported by generate and check'],
+    [['mcp', ...SITE], '--site is only supported by init'],
+    [['mcp', '--name', 'X'], '--name is only supported by init'],
+    [['mcp', '--force'], '--force is only supported by init'],
+    [['mcp', '--agents-md'], '--agents-md is only supported by init'],
+    [['mcp', '--wat'], 'Unknown option'],
+    [['generate', 'site', '--root', 'site'], '--root is only supported by mcp'],
+    [['check', 'site', '--root', 'site'], '--root is only supported by mcp'],
+    [['init', 'site', ...SITE, '--root=site'], '--root is only supported by mcp'],
   ])('rejects %j with exit 2', async (args, message) => {
     const { root } = await createFixture(FILES);
     const before = await snapshot(root);
