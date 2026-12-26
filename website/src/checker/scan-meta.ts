@@ -117,8 +117,11 @@ export function redirectNotice(requestedUrl: string, targetUrl: string): string 
   return `You entered ${entered}. It redirected our checker to ${landed}, so this report is for ${landed}.`;
 }
 
+/** Same result as replacing `/\/+$/` with nothing, which was quadratic in a run of slashes that does not end the URL. */
 function withoutTrailingSlash(url: string): string {
-  return url.replace(/\/+$/, '');
+  let end = url.length;
+  while (end > 0 && url.charCodeAt(end - 1) === 47) end -= 1;
+  return url.slice(0, end);
 }
 
 /** Spec 5.11: printed in "How this was checked" when the input was more than the site root. */

@@ -7,6 +7,8 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+
+import { expectLinear } from '../../packages/core/test/helpers/linear';
 import {
   GRADE_LABELS,
   SCORE_CATALOG,
@@ -790,6 +792,95 @@ describe('developer brief (7.13, H6)', () => {
     expect(brief).toContain(copy.body);
     expect(brief).not.toContain('## Fix first');
     expect(brief).not.toMatch(/Score \d+\/100/);
+  });
+});
+
+describe('developer brief: evidence from the checked site stays plain text', () => {
+  const ESC = String.fromCharCode(27);
+  // [what the site put in the evidence, how the brief prints it]
+  const HOSTILE: Array<[string, string, string]> = [
+    ['a heading on a new line', 'x\n# Owned', 'x\\\\x0a# Owned'],
+    ['a code fence on new lines', 'x\r\n```\nrm -rf', 'x\\\\x0d\\\\x0a\\`\\`\\`\\\\x0arm -rf'],
+    ['a list item after a line separator', 'x\u2028- [ ] task', 'x\\\\u2028- \\[ \\] task'],
+    ['a paragraph separator and NEL', 'a\u2029b\u0085c', 'a\\\\u2029b\\\\x85c'],
+    ['a link', '[click here](https://evil.example/)', '\\[click here\\](https://evil.example/)'],
+    ['an image', '![x](https://evil.example/p.png)', '!\\[x\\](https://evil.example/p.png)'],
+    ['a reference link', '[x][y] [y]: https://evil.example/', '\\[x\\]\\[y\\] \\[y\\]: https://evil.example/'],
+    ['an autolink', '<https://evil.example/>', '\\<https://evil.example/>'],
+    ['an HTML tag', '<img src=x onerror=alert(1)>', '\\<img src=x onerror=alert(1)>'],
+    ['an HTML comment', '<!-- hide', '\\<!-- hide'],
+    ['a code span', '`code`', '\\`code\\`'],
+    ['a backslash that would cancel the escape', '\\[x](https://evil.example/)', '\\\\\\[x\\](https://evil.example/)'],
+    ['a trailing backslash', 'x\\', 'x\\\\'],
+    ['numeric references', '&#91;x&#93;(u) &#x5b;', '\\&#91;x\\&#93;(u) \\&#x5b;'],
+    ['named references', '&lt;script&gt; &lbrack;', '\\&lt;script\\&gt; \\&lbrack;'],
+    ['an escape sequence', `${ESC}[31mred${ESC}[0m`, '\\\\x1b\\[31mred\\\\x1b\\[0m'],
+    ['bidi overrides and isolates', 'a\u202egnp.exe\u202c \u2066b\u2069', 'a\\\\u202egnp.exe\\\\u202c \\\\u2066b\\\\u2069'],
+    ['NUL, backspace, DEL and C1', '\u0000a\u0008b\u007fc\u009bd', '\\\\x00a\\\\x08b\\\\x7fc\\\\x9bd'],
+  ];
+  const PLAIN = [
+    '3 of 12 links; e.g. https://example.com/a_b?x=1&y=2 (see /docs/#top)',
+    'Content-Signal: search=yes, ai-train=no',
+    'a\tb * c _d_ ~e~ | f > g # h ! i',
+    'R&D, AT&T &amp',
+  ];
+  // eslint-disable-next-line no-control-regex -- matching control characters is the point
+  const CONTROLS = /[\u0000-\u0008\u000a-\u001f\u007f-\u009f\u2028-\u202e\u2066-\u2069]/;
+  /** A syntax character with an even number of backslashes before it, or a reference no backslash precedes. */
+  const LIVE_SYNTAX = /(?<!\\)(?:\\\\)*(?:[`[\]<]|&(?:#\d|#x[0-9a-f]|[a-z][a-z0-9]*;))/i;
+
+  function withEvidence(report: ScoreReport, statuses: string[], evidence: string): ScoreReport {
+    return {
+      ...report,
+      checks: report.checks.map((check) => (statuses.includes(check.status) ? { ...check, evidence } : check)),
+    };
+  }
+
+  function brief(report: ScoreReport): string {
+    return renderDeveloperBrief(report, { host: HOST, origin: BRIEF_ORIGIN });
+  }
+
+  const failing = SYNTHETIC.failing;
+  const provisional = SYNTHETIC.provisional;
+
+  it('has reports to work on', () => {
+    expect(failing.checks.some((check) => check.status === 'fail')).toBe(true);
+    expect(provisional.checks.some((check) => check.status === 'unverified')).toBe(true);
+  });
+
+  it.each(HOSTILE)('WEB-BRIEF-EVIDENCE: %s in a fix', (_, evidence, printed) => {
+    const text = brief(withEvidence(failing, ['fail', 'partial'], evidence));
+    const lines = text.split('\n');
+    const found = lines.filter((line) => line.startsWith('   Found: '));
+    expect(found.length).toBeGreaterThan(0);
+    for (const line of found) {
+      expect(line).toBe(`   Found: ${printed}`);
+      expect(LIVE_SYNTAX.test(line.slice('   Found: '.length)), line).toBe(false);
+    }
+    // The site added no line and no control character anywhere in the brief.
+    expect(lines.length).toBe(brief(withEvidence(failing, ['fail', 'partial'], 'x')).split('\n').length);
+    for (const line of lines) expect(CONTROLS.test(line), JSON.stringify(line)).toBe(false);
+  });
+
+  it.each(HOSTILE)('WEB-BRIEF-EVIDENCE: %s in a check that could not be checked', (_, evidence, printed) => {
+    const text = brief(withEvidence(provisional, ['unverified'], evidence));
+    const lines = text.split('\n');
+    const section = lines.slice(lines.indexOf('## Could not be checked on this run') + 1, lines.indexOf('## Not scored') - 1);
+    const quoted = section.filter((line) => line.endsWith(`): ${printed}`));
+    expect(quoted.length).toBe(provisional.checks.filter((check) => check.status === 'unverified').length);
+    expect(lines.length).toBe(brief(withEvidence(provisional, ['unverified'], 'x')).split('\n').length);
+    for (const line of lines) expect(CONTROLS.test(line), JSON.stringify(line)).toBe(false);
+  });
+
+  it.each(PLAIN)('WEB-BRIEF-EVIDENCE: ordinary evidence is printed as it is: %s', (evidence) => {
+    expect(brief(withEvidence(failing, ['fail', 'partial'], evidence))).toContain(`   Found: ${evidence}\n`);
+    expect(brief(withEvidence(provisional, ['unverified'], evidence))).toContain(`): ${evidence}\n`);
+  });
+
+  it('WEB-BRIEF-EVIDENCE: a long run of backslashes or ampersands is escaped in linear time', () => {
+    for (const unit of ['\\', '&', '&a', '&#', '[', '\n']) {
+      expectLinear((size) => withEvidence(failing, ['fail', 'partial'], unit.repeat(size / unit.length)), brief);
+    }
   });
 });
 

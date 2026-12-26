@@ -6,6 +6,7 @@
 // report field (score, grade, range, estGain, tier totals, counts) or a published
 // per-check worth from `report-model.ts`; no gain sums anywhere (H8).
 // Plain hyphens only in user-visible strings; the product name is lowercase.
+import { sanitizeForTerminal } from '@agentmarkup/core';
 import {
   BONUS_PER_SIGNAL,
   POOLS,
@@ -547,6 +548,21 @@ function compareRest(left: ScoredCheck, right: ScoredCheck): number {
   return catalogIndexOf(left.id) - catalogIndexOf(right.id);
 }
 
+// What opens a link, an image, a code span, an HTML tag or an escape, and `&` where
+// it starts a character reference (a URL's `&y=2` stays as it is).
+const BRIEF_SYNTAX = /[\\`[\]<]|&(?=#\d|#x[0-9a-f]|[a-z][a-z0-9]*;)/gi;
+
+/**
+ * Evidence quotes the checked site, and the brief is pasted into issues, chats and
+ * agents. It stays one line of plain text there: control characters, line breaks and
+ * bidi overrides are made visible (`\x1b`, `\u202e`) and Markdown syntax is
+ * backslash-escaped. Without a line break of its own it cannot start a heading, a
+ * fence, a list or a quote either.
+ */
+function briefText(value: string): string {
+  return sanitizeForTerminal(value).replace(BRIEF_SYNTAX, '\\$&');
+}
+
 /**
  * Deterministic markdown for a developer: every fail and partial check (the
  * engine's top fixes first, then the rest by gain and catalog order) with its
@@ -593,7 +609,7 @@ export function renderDeveloperBrief(report: ScoreReport, options: DeveloperBrie
   fixes.forEach((check, index) => {
     const gain = check.estGain === null ? '' : `, +${check.estGain} ${atCap ? `above ${SCORE_CEILING}` : 'pts'}`;
     lines.push(`${index + 1}. ${checkName(check.id)} (${check.id}, ${check.tier}${gain})`);
-    lines.push(`   Found: ${check.evidence}`);
+    lines.push(`   Found: ${briefText(check.evidence)}`);
     const action = fixActionFor(check);
     if (action) {
       lines.push(`   Do: ${action}`);
@@ -610,7 +626,7 @@ export function renderDeveloperBrief(report: ScoreReport, options: DeveloperBrie
   if (unverifiedChecks.length > 0 || unverifiedResources.length > 0) {
     lines.push('', '## Could not be checked on this run');
     for (const check of unverifiedChecks) {
-      lines.push(`- ${checkName(check.id)} (${check.id}): ${check.evidence}`);
+      lines.push(`- ${checkName(check.id)} (${check.id}): ${briefText(check.evidence)}`);
     }
     for (const resource of unverifiedResources) {
       lines.push(`- ${RESOURCE_LABELS[resource]}: gave no usable answer on this run; the checks that read it were judged without it`);
