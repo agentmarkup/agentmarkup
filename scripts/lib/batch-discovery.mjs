@@ -80,6 +80,37 @@ export function applyClientClaims(discovery, claim, { maxClients }) {
 }
 
 /**
+ * The rows of a --manual file as lists of picks by agency key. A cell is a bare
+ * domain or a URL: either way it names the registrable domain of its host, as a
+ * lead cell does, so two cells for one site are one client and a second agency
+ * that lists it is seen as sharing it. A row with a cell that is no website is
+ * left out and passed to `onInvalid`, so one bad cell does not end the run.
+ * `canonicalizeAgencyUrl` and `registrableDomain` are @agentmarkup/audit's.
+ */
+export function manualPicksByAgency(rows, { canonicalizeAgencyUrl, registrableDomain }, onInvalid = () => {}) {
+  const byAgency = new Map();
+  for (const row of rows) {
+    const agencyCell = (row.agency_domain ?? '').trim();
+    const clientCell = (row.client_domain ?? '').trim();
+    if (!agencyCell || !clientCell) continue;
+    let agency;
+    let pick;
+    try {
+      agency = registrableDomain(new URL(canonicalizeAgencyUrl(agencyCell)).hostname);
+      const url = canonicalizeAgencyUrl(clientCell);
+      pick = { domain: registrableDomain(new URL(url).hostname), url, source: row.source ?? 'manual' };
+    } catch {
+      onInvalid(row);
+      continue;
+    }
+    const list = byAgency.get(agency) ?? [];
+    list.push(pick);
+    byAgency.set(agency, list);
+  }
+  return byAgency;
+}
+
+/**
  * The client claims made before any agency is processed. Order: first the picks
  * of agencies already finished on disk (`resumedPicks`, every finished agency,
  * possibly with no picks; their files are not rewritten), then the --manual list

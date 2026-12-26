@@ -1,15 +1,19 @@
 // Unit checks for the batch scripts' shared libraries (scripts/lib/). Plain .mjs
 // for the same reason as claude-plugin.test.mjs, and nothing here imports a
-// built workspace package, so it runs before `pnpm build`. Never writes files.
-// One case runs scripts/score-panel.mjs itself, which imports the built audit
-// and core packages: it is skipped, with the reason, until they are built.
+// built workspace package, so it runs before `pnpm build`. The cases that run a
+// script itself (score-panel.mjs, batch-audit.mjs), which imports the built audit
+// and core packages, are skipped, with the reason, until those are built. Only
+// the batch-audit cases write files: each --out is a new folder under the system
+// temp folder, left in place (this file deletes nothing).
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { basename, dirname, resolve, sep } from 'node:path';
+import { tmpdir } from 'node:os';
+import { basename, dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { optionValue } from '../scripts/lib/args.mjs';
@@ -20,6 +24,7 @@ import {
   emptyDiscovery,
   manualDiscovery,
   manualDiscoveryWithClaims,
+  manualPicksByAgency,
   seedClientClaims,
 } from '../scripts/lib/batch-discovery.mjs';
 import { agencyDirPath, clientFilePath, pathInside, siteSlug } from '../scripts/lib/batch-paths.mjs';
@@ -283,6 +288,50 @@ test('claims: resumed picks claim first, then --manual lists in row order; a man
   assert.deepEqual(loser.needs_manual_reasons, ['too-few-picks', 'shared-client']);
 });
 
+test('manual: a cell written as a URL names its site, so two cells are one client and another agency sees it as shared', async () => {
+  const rows = [
+    { agency_domain: 'one.example', client_domain: 'https://www.client.com/work' },
+    { agency_domain: 'one.example', client_domain: 'https://www.client.com/about' },
+    { agency_domain: 'https://www.two.example/team', client_domain: 'client.com', source: 'email' },
+    // No website: left out and reported, the rows after it are still read.
+    { agency_domain: 'one.example', client_domain: 'a b.com' },
+    { agency_domain: '', client_domain: 'skipped.example' },
+    { agency_domain: 'two.example', client_domain: 'Own.Example:8080' },
+  ];
+  // The contracts of @agentmarkup/audit's two functions, restated as for claimStub.
+  const stubs = {
+    canonicalizeAgencyUrl: (cell) => new URL('/', /^https?:\/\//i.test(cell) ? cell : `https://${cell}`).toString(),
+    registrableDomain: lastTwoLabels,
+  };
+  const built = BUILT ? await import('../packages/audit/dist/index.js') : null;
+  for (const [deps, claim] of [[stubs, claimStub], ...(built ? [[built, built.claimClientDomains]] : [])]) {
+    const invalid = [];
+    const manual = manualPicksByAgency(rows, deps, (row) => invalid.push(row.client_domain));
+    assert.deepEqual(invalid, ['a b.com']);
+    assert.deepEqual([...manual.keys()], ['one.example', 'two.example']);
+    assert.deepEqual(manual.get('one.example'), [
+      { domain: 'client.com', url: 'https://www.client.com/', source: 'manual' },
+      { domain: 'client.com', url: 'https://www.client.com/', source: 'manual' },
+    ]);
+    assert.deepEqual(manual.get('two.example'), [
+      { domain: 'client.com', url: 'https://client.com/', source: 'email' },
+      { domain: 'own.example', url: 'https://own.example:8080/', source: 'manual' },
+    ]);
+
+    const { manualClaims } = seedClientClaims(
+      { agencies: ['one.example', 'two.example'], resumedPicks: new Map(), manualPicks: manual, maxClients: 3 },
+      claim
+    );
+    const one = manualClaims.get('one.example');
+    assert.deepEqual([one.picks.map((pick) => pick.domain), one.shared], [['client.com'], []]);
+    const two = manualClaims.get('two.example');
+    assert.deepEqual(two.picks.map((pick) => pick.domain), ['own.example']);
+    assert.deepEqual(two.shared, [{ domain: 'client.com', shared_with: 'one.example' }]);
+    // One client, one file.
+    assert.equal(basename(clientFilePath(resolve('/tmp/run-out/one.example'), one.picks[0].domain, '.json')), 'client.com.json');
+  }
+});
+
 test('discovery gate: skips only an unreadable homepage or a client shell, not a thin server-rendered page', () => {
   const homepage = { outcome: 'ok', body: '<html><body><a href="/portfolio/">Portfolio</a></body></html>' };
   const noJs = (extra) => ({ analysisStatus: 'complete', checks: [{ id: 'content.no-js', status: 'fail', fraction: 0, ...extra }] });
@@ -311,13 +360,93 @@ const HOSTILE_CELLS = [
   ['a long run of dots', `${'.'.repeat(5000)}x`],
 ];
 
+// Names as registrableDomain returns them. The last is 100 characters, the longest
+// name kept whole; the one before ends like a hash suffix (the TLD of South Korea).
+const ORDINARY_DOMAINS = [
+  'example.com',
+  'client.co.uk',
+  'xn--mnchen-3ya.de',
+  'a-b.example',
+  '192.0.2.7',
+  'www.sub.example.org',
+  '1.example',
+  'example.xn--3e0b707e',
+  `${'a'.repeat(63)}.${'b'.repeat(32)}.com`,
+];
+
+/** The suffix of a name that was cut or rewritten: 8 hex characters of the SHA-256 of the cell. */
+const hash8 = (text) => createHash('sha256').update(text).digest('hex').slice(0, 8);
+
 test('paths: an ordinary domain is its own file name, so run folders keep their names', () => {
-  for (const domain of ['example.com', 'client.co.uk', 'xn--mnchen-3ya.de', 'a-b.example', '192.0.2.7']) {
+  for (const domain of ORDINARY_DOMAINS) {
     assert.equal(siteSlug(domain), domain);
   }
+  assert.equal(ORDINARY_DOMAINS.at(-1).length, 100);
   assert.equal(siteSlug('Example.COM'), 'example.com');
   assert.equal(siteSlug('https://www.Example.com/work?x=1#y'), 'www.example.com');
   assert.equal(siteSlug('http://user:pw@example.com:8080/'), 'example.com');
+});
+
+test('paths: a name that was cut or rewritten ends in a hash of the cell, so it is not another site\'s name', () => {
+  const long = (tail) => `${'a'.repeat(100)}.${tail}-agency.com`;
+  const pairs = [
+    [long('first'), long('other')],
+    ['a_b.com', 'a-b.com'],
+    ['a b.com', 'a_b.com'],
+    ['[::1]', '1'],
+    ['example.com.', 'example.com'],
+    ['.example.com', 'example.com'],
+    ['a..b.com', 'a.b.com'],
+    ['..', '.'],
+    ['', 'site'],
+    // A cell typed as another cell's suffixed name is not that cell's name.
+    ['a_b.com', siteSlug('a_b.com')],
+    ['[::1]', siteSlug('[::1]')],
+    [long('first'), siteSlug(long('first'))],
+  ];
+  const out = resolve('/tmp/run-out');
+  for (const [one, other] of pairs) {
+    const label = JSON.stringify([one, other]);
+    assert.notEqual(siteSlug(one), siteSlug(other), label);
+    // The folder --resume looks for, the client file and the --sample-pins key.
+    assert.notEqual(agencyDirPath(out, one), agencyDirPath(out, other), label);
+    assert.notEqual(clientFilePath(out, one, '.json'), clientFilePath(out, other, '.json'), label);
+    for (const cell of [one, other]) assert.match(siteSlug(cell), /^[a-z0-9][a-z0-9.-]{0,99}$/, label);
+  }
+  assert.equal(long('first').length, 117);
+  assert.equal(long('first').slice(0, 100), long('other').slice(0, 100));
+
+  assert.equal(siteSlug('a_b.com'), 'a-b.com-7a7ce060');
+  assert.equal(siteSlug('[::1]'), '1-6d16ab69');
+  assert.equal(siteSlug('a-b.com'), 'a-b.com');
+  assert.equal(siteSlug('1'), '1');
+  // The suffix is inside the 100 characters, and the cut still never ends on a dot or a dash.
+  assert.equal(siteSlug(long('first')), `${'a'.repeat(91)}-${hash8(long('first'))}`);
+  const dotAtTheCut = `${'a'.repeat(90)}.${'b'.repeat(20)}`;
+  assert.equal(siteSlug(dotAtTheCut), `${'a'.repeat(90)}-${hash8(dotAtTheCut)}`);
+  // A URL names its hostname, so the hash is of the hostname.
+  assert.equal(siteSlug('http://[::1]:8080/work'), siteSlug('[::1]'));
+  // A name that already ends like a suffix gets one of its own; a dash before it is part of a real name.
+  assert.equal(siteSlug('a-b.com-7a7ce060'), `a-b.com-7a7ce060-${hash8('a-b.com-7a7ce060')}`);
+  assert.equal(siteSlug('1-6d16ab69'), `1-6d16ab69-${hash8('1-6d16ab69')}`);
+  assert.equal(siteSlug('example.xn--3e0b707e'), 'example.xn--3e0b707e');
+});
+
+test('paths: the names on disk are the keys --resume, --sample-pins and batch-diff look up', () => {
+  const out = resolve('/tmp/run-out');
+  const cells = [...ORDINARY_DOMAINS, ...HOSTILE_CELLS.map(([, cell]) => cell)];
+  for (const agency of cells) {
+    // previousRun (batch-audit.mjs) and loadRun (batch-diff.mjs) read the names back from the folder.
+    const agencyDir = agencyDirPath(out, agency);
+    assert.equal(basename(agencyDir), siteSlug(agency));
+    for (const client of cells) {
+      assert.equal(basename(clientFilePath(agencyDir, client, '.json')).slice(0, -'.json'.length), siteSlug(client));
+    }
+  }
+  for (const domain of ORDINARY_DOMAINS) {
+    assert.equal(agencyDirPath(out, domain), `${out}${sep}${domain}`);
+    assert.equal(clientFilePath(agencyDirPath(out, domain), domain, '.json'), `${out}${sep}${domain}${sep}clients${sep}${domain}.json`);
+  }
 });
 
 test('paths: a site name is letters, digits, dots and dashes, bounded, never empty, never dot-first', () => {
@@ -326,11 +455,16 @@ test('paths: a site name is letters, digits, dots and dashes, bounded, never emp
     assert.match(slug, /^[a-z0-9][a-z0-9.-]{0,99}$/, `${label}: ${JSON.stringify(slug)}`);
     assert.ok(!slug.includes('..'), `${label}: ${JSON.stringify(slug)}`);
   }
-  assert.equal(siteSlug('c.invalid:/../../../../escaped-by-cell'), 'c.invalid-.-.-.-.-escaped-by-cell');
-  assert.equal(siteSlug('/etc/cron.d/x'), 'etc-cron.d-x');
-  assert.equal(siteSlug('evil\u001b[2J\r\n.example\u0000\u202e'), 'evil-2j-.example');
-  assert.equal(siteSlug('.ssh'), 'ssh');
-  for (const empty of ['', '.', '..', '///', '\u0000', null, undefined]) assert.equal(siteSlug(empty), 'site');
+  for (const [cell, name] of [
+    ['c.invalid:/../../../../escaped-by-cell', 'c.invalid-.-.-.-.-escaped-by-cell'],
+    ['/etc/cron.d/x', 'etc-cron.d-x'],
+    ['evil\u001b[2J\r\n.example\u0000\u202e', 'evil-2j-.example'],
+    ['.ssh', 'ssh'],
+    ...['', '.', '..', '///', '\u0000'].map((empty) => [empty, 'site']),
+  ]) {
+    assert.equal(siteSlug(cell), `${name}-${hash8(cell)}`);
+  }
+  for (const empty of [null, undefined]) assert.equal(siteSlug(empty), siteSlug(''));
   assert.equal(siteSlug(`${'a'.repeat(5000)}.example`).length, 100);
 
   // 1 MiB of each: a slow trim here would hang the batch on one cell.
@@ -345,6 +479,15 @@ test('paths: a path outside the run folder is refused', () => {
   assert.equal(pathInside(out, 'a', '..', 'b'), `${out}${sep}b`);
   for (const segments of [['..'], ['../x'], ['a', '..', '..', 'x'], ['/etc/passwd'], ['a', '/abs'], ['../run-out-evil/x'], ['.'], ['']]) {
     assert.throws(() => pathInside(out, ...segments), /outside/, JSON.stringify(segments));
+  }
+});
+
+test('paths: the filesystem root as the run folder holds its files, and is still not inside itself', () => {
+  const root = resolve('/');
+  assert.equal(pathInside(root, 'run', 'agency.json'), `${root}run${sep}agency.json`);
+  assert.equal(agencyDirPath(root, 'a.example'), `${root}a.example`);
+  for (const segments of [[], ['.'], [''], ['..'], ['a', '..'], ['a', '..', '..']]) {
+    assert.throws(() => pathInside(root, ...segments), /outside/, JSON.stringify(segments));
   }
 });
 
@@ -372,6 +515,12 @@ test('paths: batch-audit.mjs and the resume reader name every site file through 
     // A join with a domain in it is a path a CSV cell chose.
     assert.doesNotMatch(source, /\bjoin\([^)\n]*[dD]omain/, file);
   }
+  // The --sample-pins and previous-report keys are built from the same names.
+  const audit = readFileSync(resolve(here, '../scripts/batch-audit.mjs'), 'utf8');
+  assert.match(audit, /const agencyKey = siteSlug\(agencyDomain\);/);
+  assert.match(audit, /previous\.pins\.get\(agencyKey\)/);
+  assert.equal(audit.split('`${agencyKey}/${siteSlug(').length - 1, 2);
+  assert.equal(audit.split('`${agency.name}/${file.slice(0, -\'.json\'.length)}`').length - 1, 1);
 });
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -449,4 +598,102 @@ test('score-panel: every line it prints passes through the terminal sanitiser of
   // Besides `log`, only usage() and the crash handler write, and the crash handler sanitises.
   const writes = source.split('\n').filter((line) => /process\.std(?:out|err)(?:\)|\.write)/.test(line));
   assert.equal(writes.filter((line) => !/sanitizeForTerminal|usage: node|score-panel: \$\{message\}/.test(line)).length, 0, writes.join('\n'));
+});
+
+/**
+ * Runs scripts/batch-audit.mjs with `args` (a string is one --urls cell) and a new --out,
+ * which `prepare` may fill first; resolves with what it printed and the --out folder.
+ */
+function runBatchAudit(args, prepare = () => {}) {
+  // The script writes index.csv and run-summary.json under --out whatever happens.
+  const out = mkdtempSync(join(tmpdir(), 'agentmarkup-batch-audit-test-'));
+  prepare(out);
+  return new Promise((done, fail) => {
+    const child = spawn(
+      process.execPath,
+      [resolve(repoRoot, 'scripts/batch-audit.mjs'), ...(typeof args === 'string' ? ['--urls', args] : args), '--out', out, '--host-gap-ms', '0'],
+      { cwd: repoRoot }
+    );
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (chunk) => (stdout += chunk));
+    child.stderr.on('data', (chunk) => (stderr += chunk));
+    child.on('error', fail);
+    child.on('close', (code) => done({ code, stdout, stderr, out }));
+  });
+}
+
+test(
+  'batch-audit: a lead cell reaches the terminal with its control characters made visible',
+  { skip: BUILT ? false : 'needs packages/audit/dist and packages/core/dist (pnpm build)' },
+  async () => {
+    // A loopback site: the collector refuses it before any request, so nothing leaves the machine.
+    // DEL and a bidi isolate too: JSON.stringify leaves both as they are.
+    const cell = '127.0.0.1/x\u001b[2J\u202e\u009b31m\u007f\u2066\r\ndone: 9 processed \u2028y';
+    const { code, stdout, stderr } = await runBatchAudit(cell);
+    // A failed agency is the script's own exit condition.
+    assert.equal(code, 1, stderr);
+    const log = stderr.split('\n').filter(Boolean);
+    const failed = log.find((line) => line.includes('failed: '));
+    assert.ok(failed, stderr);
+    assert.ok(failed.includes('agency 127.0.0.1/x\\x1b[2J\\u202e\\x9b31m\\x7f\\u2066\\x0d\\x0adone: 9 processed \\u2028y: failed: '), failed);
+    // The cell's line break did not forge a line of the log: every line carries the script's timestamp.
+    for (const line of log) assert.match(line, /^\[\d{4}-\d{2}-\d{2}T[\d:.]+Z\] /);
+    for (const line of [...log, ...stdout.split('\n')]) assert.doesNotMatch(line, TERMINAL_CONTROLS);
+    // The run summary on stdout is still JSON that holds the cell as it was.
+    const summary = JSON.parse(stdout);
+    assert.deepEqual(summary.flags.urls, [cell]);
+    assert.equal(summary.errors[0].agency, cell);
+    // Each one is written as an escape, not dropped or left as it is.
+    for (const escape of ['\\u007f', '\\u009b', '\\u2028', '\\u202e', '\\u2066']) assert.ok(stdout.includes(escape), escape);
+  }
+);
+
+test(
+  'batch-audit: a crash reaches the terminal with its control characters made visible',
+  { skip: BUILT ? false : 'needs packages/audit/dist and packages/core/dist (pnpm build)' },
+  async () => {
+    // A lead file that does not exist: the script ends in its crash handler before any request.
+    const missing = join(tmpdir(), 'agentmarkup-no-such-leads\u001b[2J\u202e\u009b31m.csv');
+    const { code, stdout, stderr } = await runBatchAudit(['--csv', missing]);
+    assert.equal(code, 1, stderr);
+    assert.equal(stdout, '');
+    assert.match(stderr, /^batch-audit: Error: ENOENT/);
+    assert.ok(stderr.includes('agentmarkup-no-such-leads\\x1b[2J\\u202e\\x9b31m.csv'), stderr);
+    for (const line of stderr.split('\n')) assert.doesNotMatch(line, TERMINAL_CONTROLS);
+  }
+);
+
+test(
+  'batch-audit: the row of a failed agency names the catalog of its stored report, found under the agency key',
+  { skip: BUILT ? false : 'needs packages/audit/dist and packages/core/dist (pnpm build)' },
+  async () => {
+    // The folder is named by the agency key (127.0.0.1), the cell has a trailing dot. A loopback
+    // site: the collector refuses it before any request.
+    const { code, stderr, out } = await runBatchAudit('127.0.0.1.', (folder) => {
+      mkdirSync(join(folder, '127.0.0.1'));
+      writeFileSync(join(folder, '127.0.0.1', 'agency.json'), JSON.stringify({ score: { catalogVersion: '0.0.1-stored' } }));
+    });
+    assert.equal(code, 1, stderr);
+    const [header, row] = parseCsvRows(readFileSync(join(out, 'index.csv'), 'utf8'));
+    assert.equal(row[0], '127.0.0.1.');
+    assert.equal(row[header.indexOf('agency_status')], 'error');
+    assert.equal(row.at(-1), '0.0.1-stored');
+  }
+);
+
+test('batch-audit: every line it prints passes through the terminal sanitiser of the audit report', () => {
+  const source = readFileSync(resolve(repoRoot, 'scripts/batch-audit.mjs'), 'utf8');
+  assert.match(source, /import \{[^}]*\bsanitizeForTerminal\b[^}]*\} from '\.\.\/packages\/audit\/dist\/index\.js';/);
+  assert.match(source, /const log = \(message\) => process\.stderr\.write\(`\[\$\{new Date\(\)\.toISOString\(\)\}\] \$\{sanitizeForTerminal\(message\)\}\\n`\);/);
+  // Besides `log`, only usage(), the run summary and the crash handler write; the last two escape what they print.
+  assert.match(source, /\(message \? process\.stderr : process\.stdout\)\.write\(\n\s*'usage: node scripts\/batch-audit\.mjs [^'$\n]*'\n\s*\);/);
+  const writes = source.split('\n').filter((line) => /process\.std(?:out|err)(?:\)|\.write)/.test(line));
+  const raw = writes.filter((line) => !/sanitizeForTerminal|jsonForTerminal|process\.stdout\)\.write\($|batch-audit: \$\{message\}/.test(line));
+  assert.equal(raw.length, 0, raw.join('\n'));
+  // Nothing prints past those writes.
+  assert.doesNotMatch(source, /\bconsole\s*\.\s*\w+\s*\(/);
+  // The sanitiser is called on what is written, not only named on the line.
+  assert.ok(source.includes("process.stderr.write(`batch-audit: ${text.split('\\n').map(sanitizeForTerminal).join('\\n')}\\n`);"));
+  assert.ok(source.includes('process.stdout.write(`${jsonForTerminal(runSummary)}\\n`);'));
 });

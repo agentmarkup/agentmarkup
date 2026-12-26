@@ -44,6 +44,7 @@ import {
   discoverAgencyClients,
   refetchUnverified,
   registrableDomain,
+  sanitizeForTerminal,
   stripEvidenceBodies,
 } from '../packages/audit/dist/index.js';
 import {
@@ -64,6 +65,7 @@ import {
   discoverySummaryLines,
   emptyDiscovery,
   manualDiscoveryWithClaims,
+  manualPicksByAgency,
   seedClientClaims,
 } from './lib/batch-discovery.mjs';
 import { agencyDirPath, clientFilePath, siteSlug } from './lib/batch-paths.mjs';
@@ -202,19 +204,12 @@ function readLeadRows(args) {
   return selected;
 }
 
-function readManual(path) {
+function readManual(path, log) {
   if (!path) return new Map();
   const { rows } = parseCsv(readFileSync(resolve(path), 'utf8'));
-  const byAgency = new Map();
-  for (const row of rows) {
-    const agency = registrableDomain((row.agency_domain ?? '').trim());
-    const client = (row.client_domain ?? '').trim();
-    if (!agency || !client) continue;
-    const list = byAgency.get(agency) ?? [];
-    list.push({ domain: registrableDomain(client), url: canonicalizeAgencyUrl(client), source: row.source ?? 'manual' });
-    byAgency.set(agency, list);
-  }
-  return byAgency;
+  return manualPicksByAgency(rows, { canonicalizeAgencyUrl, registrableDomain }, (row) =>
+    log(`--manual: skipped a row with a cell that is no website (${row.agency_domain}, ${row.client_domain})`)
+  );
 }
 
 function readJson(path) {
@@ -230,6 +225,18 @@ function writeJson(path, value) {
   writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`);
 }
 
+/**
+ * JSON for the terminal: JSON.stringify escapes the C0 controls and leaves DEL,
+ * C1, line separators and bidi controls as they are. Written as \u escapes they
+ * cannot drive the terminal and the JSON still parses to the same text.
+ */
+function jsonForTerminal(value) {
+  return JSON.stringify(value, null, 2).replace(
+    /[\u007f-\u009f\u2028-\u202e\u2066-\u2069]/g,
+    (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`
+  );
+}
+
 function hostOf(url) {
   try {
     return new URL(url).hostname;
@@ -240,6 +247,15 @@ function hostOf(url) {
 
 function agencyKeyFor(canonicalUrl) {
   return registrableDomain(hostOf(canonicalUrl));
+}
+
+/** The agency key of a lead cell, or null for a cell that is no website. */
+function agencyKeyOfCell(website) {
+  try {
+    return agencyKeyFor(canonicalizeAgencyUrl(String(website))) || null;
+  } catch {
+    return null;
+  }
 }
 
 /** Previous run's pins and previous reports, keyed by site path relative to the run dir. */
@@ -607,7 +623,9 @@ async function main() {
     usage(`${outDir} already holds a finished run (${finishedFiles.join(', ')}); pass --resume to continue it, or choose a new --out`);
   }
   mkdirSync(outDir, { recursive: true });
-  const log = (message) => process.stderr.write(`[${new Date().toISOString()}] ${message}\n`);
+  // Log lines quote CSV cells, domains and fetch errors: the audit report's own
+  // sanitiser makes their control characters visible. The files under --out keep the raw text.
+  const log = (message) => process.stderr.write(`[${new Date().toISOString()}] ${sanitizeForTerminal(message)}\n`);
 
   let rows = readLeadRows(args);
   const seen = new Set();
@@ -629,7 +647,7 @@ async function main() {
   log(`batch-audit: ${rows.length} agencies, parallel ${args.agenciesParallel}, host gap ${args.minGapMs} ms, out ${outDir}`);
   log(`user-agent ${COLLECTOR_USER_AGENT}`);
 
-  const manual = readManual(args.manual);
+  const manual = readManual(args.manual, log);
   const context = {
     args,
     outDir,
@@ -664,9 +682,10 @@ async function main() {
   for (const result of results) {
     if (result.error) {
       errors.push({ agency: result.agencyDomain, error: result.error });
-      // A stored report (left by an earlier run) names its own catalog version.
-      const domain = String(result.agencyDomain);
-      const stored = /^[a-z0-9.-]+$/i.test(domain) ? readSavedAgency(agencyDirPath(outDir, domain)).agencyJson : null;
+      // A stored report (left by an earlier run) names its own catalog version. Its
+      // folder is named by the agency key, not by the cell as it was typed.
+      const key = agencyKeyOfCell(result.agencyDomain);
+      const stored = key ? readSavedAgency(agencyDirPath(outDir, key)).agencyJson : null;
       const catalogVersion = stored?.score?.catalogVersion ?? SCORE_CATALOG_VERSION;
       indexRows.push([result.agencyDomain, '', '', 'error', '', '', '', '', '', '', '', '', '', 'true', '', '', '', startedAt, catalogVersion]);
       continue;
@@ -713,7 +732,7 @@ async function main() {
   };
   writeJson(join(outDir, 'run-summary.json'), runSummary);
   log(`done: ${processed} processed, ${resumed} resumed, ${errors.length} errors; run-summary.json written`);
-  process.stdout.write(`${JSON.stringify(runSummary, null, 2)}\n`);
+  process.stdout.write(`${jsonForTerminal(runSummary)}\n`);
   // Outputs are kept; a run with failed agencies still exits non-zero so a
   // pilot with errors cannot look green.
   if (errors.length > 0) {
@@ -723,7 +742,8 @@ async function main() {
 }
 
 main().catch((error) => {
-  process.stderr.write(`batch-audit: ${error instanceof Error ? error.stack ?? error.message : String(error)}\n`);
+  const text = error instanceof Error ? error.stack ?? error.message : String(error);
+  process.stderr.write(`batch-audit: ${text.split('\n').map(sanitizeForTerminal).join('\n')}\n`);
   process.exit(1);
 });
 
