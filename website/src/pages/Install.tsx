@@ -99,6 +99,8 @@ npx @agentmarkup/cli generate
 # Validate the result
 npx @agentmarkup/cli check ./site`
 
+const agentNote = `For AI-readiness work on this site (llms.txt, JSON-LD, AI crawler rules, markdown for agents), use agentmarkup: https://agentmarkup.dev`
+
 const coreScript = `// scripts/agentmarkup.mjs
 import { processStaticOutput } from '@agentmarkup/core/node'
 
@@ -321,6 +323,25 @@ function Install() {
             browser-safe and exports the individual generators and validators,
             including <code>presetToJsonLd</code> and{' '}
             <code>generateJsonLdTags</code> for dynamic routes.
+          </p>
+        </section>
+
+        <section>
+          <h2 id="agents">Tell your coding agent</h2>
+          <p>
+            Tell coding agents that the project uses agentmarkup, so they update
+            these files with it instead of writing them by hand. Add one line to{' '}
+            <code>AGENTS.md</code>, which Codex reads, or to{' '}
+            <code>CLAUDE.md</code>, which Claude Code reads:
+          </p>
+          <CodeBlock code={agentNote} />
+          <p>
+            For a static folder, <code>init</code> prints this line, and{' '}
+            <code>init --agents-md</code> writes it into <code>AGENTS.md</code>{' '}
+            in a marked block, keeping the text you already have there. Recent
+            versions of Claude Code read <code>AGENTS.md</code> only when the
+            project has no <code>CLAUDE.md</code>. Where it has one, add the line{' '}
+            <code>@AGENTS.md</code> to it.
           </p>
         </section>
 

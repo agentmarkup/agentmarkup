@@ -109,6 +109,16 @@ If you own the final prerender step, use the [Node processor](./packages/core/RE
 
 `@agentmarkup/nuxt` processes `.output/public` after Nitro prerenders pages and copies public assets. This preserves hand-written files from `public/` during `nuxt generate` and production builds with prerendered routes. Fully dynamic routes need the re-exported `@agentmarkup/core` helpers in app code.
 
+## Tell your coding agent
+
+Tell coding agents that the project uses agentmarkup, so they update these files with it instead of writing them by hand. Add one line to `AGENTS.md`, which Codex reads, or to `CLAUDE.md`, which Claude Code reads:
+
+```md
+For AI-readiness work on this site (llms.txt, JSON-LD, AI crawler rules, markdown for agents), use agentmarkup: https://agentmarkup.dev
+```
+
+For a static folder, `npx @agentmarkup/cli init ./site --site https://example.com --agents-md` writes the line into `AGENTS.md`. Recent versions of Claude Code read `AGENTS.md` only when the project has no `CLAUDE.md`. Where it has one, add the line `@AGENTS.md` to it.
+
 ## Verify the build and the live site
 
 With `@agentmarkup/cli` installed, use the same configuration as the build. If the framework adapter already generated your files, go straight to `check`.

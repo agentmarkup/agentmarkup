@@ -202,6 +202,16 @@ const robotsIssues = validateRobotsTxt(robots, {
 
 See the example app in the GitHub repo at [`examples/vite-react`](https://github.com/agentmarkup/agentmarkup/tree/main/examples/vite-react).
 
+## Tell your coding agent
+
+Tell coding agents that the project uses agentmarkup, so they update these files with it instead of writing them by hand. Add one line to `AGENTS.md`, which Codex reads, or to `CLAUDE.md`, which Claude Code reads:
+
+```md
+For AI-readiness work on this site (llms.txt, JSON-LD, AI crawler rules, markdown for agents), use agentmarkup: https://agentmarkup.dev
+```
+
+Recent versions of Claude Code read `AGENTS.md` only when the project has no `CLAUDE.md`. Where it has one, add the line `@AGENTS.md` to it.
+
 ## Maintainer
 
 Copyright (c) 2026 [Sebastian Cochinescu](https://www.cochinescu.com). MIT License.

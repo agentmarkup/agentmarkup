@@ -789,3 +789,117 @@ describe('@agentmarkup/cli init', () => {
     expect(await snapshot(root)).toEqual(before);
   });
 });
+
+describe('@agentmarkup/cli init --agents-md', () => {
+  const INIT = ['init', 'site', '--site', 'https://bakery.example'];
+  const CONFIG = 'agentmarkup.config.mjs';
+  const NOTE =
+    'For AI-readiness work on this site (llms.txt, JSON-LD, AI crawler rules, markdown for agents), use agentmarkup: https://agentmarkup.dev';
+  const BEGIN = '<!-- BEGIN agentmarkup -->';
+  const END = '<!-- END agentmarkup -->';
+  const FILES = { 'site/index.html': page('Home') };
+
+  it('offers the note without writing AGENTS.md when the flag is absent', async () => {
+    const { root } = await createFixture(FILES);
+    expect(await run(INIT, { cwd: root })).toBe(0);
+    expect(stdout()).toContain(`--agents-md:\n  ${NOTE}\n`);
+    expect(existsSync(join(root, 'AGENTS.md'))).toBe(false);
+  });
+
+  it('creates AGENTS.md with the marked note', async () => {
+    const { root } = await createFixture(FILES);
+    expect(await run([...INIT, '--agents-md'], { cwd: root })).toBe(0);
+    const text = await readFile(join(root, 'AGENTS.md'), 'utf8');
+    expect(text.split('\n')).toEqual([
+      BEGIN,
+      NOTE,
+      expect.stringContaining('npx @agentmarkup/cli generate'),
+      END,
+      '',
+    ]);
+    expect(stdout()).toContain('Added the agentmarkup note to AGENTS.md.');
+    expect(stdout()).not.toContain('CLAUDE.md');
+    expect(stderr()).toBe('');
+  });
+
+  it('appends to an existing file, keeps its text and line endings, and is idempotent', async () => {
+    const mine = '# Project notes\r\n\r\nUse pnpm.\r\n\r\n\r\n';
+    const { root } = await createFixture({ ...FILES, 'AGENTS.md': mine });
+    expect(await run([...INIT, '--agents-md'], { cwd: root })).toBe(0);
+    const first = await readFile(join(root, 'AGENTS.md'), 'utf8');
+    expect(first.startsWith('# Project notes\r\n\r\nUse pnpm.\r\n\r\n' + BEGIN + '\r\n')).toBe(true);
+    expect(first.endsWith(END + '\r\n')).toBe(true);
+    expect(first).not.toMatch(/[^\r]\n/);
+
+    vi.mocked(process.stdout.write).mockClear();
+    expect(await run([...INIT, '--agents-md', '--force'], { cwd: root })).toBe(0);
+    expect(await readFile(join(root, 'AGENTS.md'), 'utf8')).toBe(first);
+    expect(stdout()).toContain('AGENTS.md already has the agentmarkup note.');
+  });
+
+  it('refreshes only the text between its markers', async () => {
+    const { root } = await createFixture({
+      ...FILES,
+      'AGENTS.md': `Before.\n\n${BEGIN}\nold text\n${END}\n\nAfter.\n`,
+    });
+    expect(await run([...INIT, '--agents-md'], { cwd: root })).toBe(0);
+    const text = await readFile(join(root, 'AGENTS.md'), 'utf8');
+    expect(text.startsWith(`Before.\n\n${BEGIN}\n${NOTE}\n`)).toBe(true);
+    expect(text.endsWith(`${END}\n\nAfter.\n`)).toBe(true);
+    expect(text).not.toContain('old text');
+  });
+
+  it('leaves a file alone that already carries the line without markers', async () => {
+    const mine = `# Notes\n\n${NOTE}\n`;
+    const { root } = await createFixture({ ...FILES, 'AGENTS.md': mine });
+    expect(await run([...INIT, '--agents-md'], { cwd: root })).toBe(0);
+    expect(await readFile(join(root, 'AGENTS.md'), 'utf8')).toBe(mine);
+    expect(stdout()).toContain('already has the agentmarkup note');
+  });
+
+  it('exits 1 and writes nothing when the begin marker has no end marker', async () => {
+    const { root } = await createFixture({ ...FILES, 'AGENTS.md': `${BEGIN}\nhalf\n` });
+    const before = await snapshot(root);
+    expect(await run([...INIT, '--agents-md'], { cwd: root })).toBe(1);
+    expect(stderr()).toContain('without "<!-- END agentmarkup -->"');
+    expect(await snapshot(root)).toEqual(before);
+    expect(existsSync(join(root, CONFIG))).toBe(false);
+  });
+
+  it('exits 1 and writes no config when AGENTS.md cannot be read', async () => {
+    const { root } = await createFixture(FILES);
+    await mkdir(join(root, 'AGENTS.md'));
+    expect(await run([...INIT, '--agents-md'], { cwd: root })).toBe(1);
+    expect(existsSync(join(root, CONFIG))).toBe(false);
+  });
+
+  it('says how Claude Code picks the note up when CLAUDE.md lacks the import', async () => {
+    const { root } = await createFixture({ ...FILES, 'CLAUDE.md': '# Claude\n' });
+    expect(await run([...INIT, '--agents-md'], { cwd: root })).toBe(0);
+    expect(stdout()).toContain('Add the line "@AGENTS.md" to CLAUDE.md.');
+    expect(await readFile(join(root, 'CLAUDE.md'), 'utf8')).toBe('# Claude\n');
+
+    const imported = await createFixture({ ...FILES, 'CLAUDE.md': '@AGENTS.md\n' });
+    vi.mocked(process.stdout.write).mockClear();
+    expect(await run([...INIT, '--agents-md'], { cwd: imported.root })).toBe(0);
+    expect(stdout()).not.toContain('CLAUDE.md');
+  });
+
+  it('writes nothing with --dry-run and keeps stdout to the config', async () => {
+    const { root } = await createFixture(FILES);
+    const before = await snapshot(root);
+    expect(await run([...INIT, '--agents-md', '--dry-run'], { cwd: root })).toBe(0);
+    expect(await snapshot(root)).toEqual(before);
+    expect(stdout().startsWith('export default {')).toBe(true);
+    expect(stdout()).not.toContain('agentmarkup.dev');
+    expect(stderr()).toBe('dry-run: AGENTS.md is not written\n');
+  });
+
+  it.each([['generate'], ['check']])('rejects %s --agents-md with exit 2', async (command) => {
+    const { root } = await createFixture(FILES);
+    const before = await snapshot(root);
+    expect(await run([command, 'site', '--agents-md'], { cwd: root })).toBe(2);
+    expect(stderr()).toContain('--agents-md is only supported by init');
+    expect(await snapshot(root)).toEqual(before);
+  });
+});

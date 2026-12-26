@@ -76,6 +76,25 @@ The directory argument is required here. The command never writes, and it valida
 
 A missing file is not a finding. Add a config to have `check` compare the output against the setup you intended.
 
+## Tell coding agents about the setup
+
+Tell coding agents that the project uses agentmarkup, so they update these files with it instead of writing them by hand. `init` prints the line to add, and `--agents-md` writes it:
+
+```bash
+npx @agentmarkup/cli init ./site --site https://example.com --agents-md
+```
+
+This adds a short block to `AGENTS.md` in the working directory, between `<!-- BEGIN agentmarkup -->` and `<!-- END agentmarkup -->`:
+
+```md
+For AI-readiness work on this site (llms.txt, JSON-LD, AI crawler rules, markdown for agents), use agentmarkup: https://agentmarkup.dev
+The setup is in the agentmarkup config. After changing pages, run `npx @agentmarkup/cli generate`, then `npx @agentmarkup/cli check`.
+```
+
+The file is created when it is missing. Text outside the markers is kept, a later run refreshes only the block, and a file that already has the first line is left unchanged. `init` reads `AGENTS.md` before it writes anything: if the file cannot be read, or has the begin marker without the end marker, it exits with code `1` and writes no config.
+
+Codex reads `AGENTS.md`. Recent versions of Claude Code read it only when the project has no `CLAUDE.md`. Where there is one, `init` says so, and you add the line `@AGENTS.md` to `CLAUDE.md` yourself. `init` never edits `CLAUDE.md`.
+
 ## Commands
 
 | Command | What it does | Exit code |
@@ -83,6 +102,7 @@ A missing file is not a finding. Add a config to have `check` compare the output
 | `generate [outDir]` | Injects discovery links + JSON-LD into HTML and writes `llms.txt`, `llms-full.txt`, markdown mirrors, `robots.txt`, `_headers`. | `0` |
 | `generate [outDir] --dry-run` | Runs the full pass in memory and reports planned writes; mutates nothing. | `0` |
 | `init [dir] --site <url>` | Writes `agentmarkup.config.mjs` in the working directory from the HTML in `dir` (default `.`). | `0`, or `1` if a config exists and `--force` is not set, `dir` is missing or has no HTML pages, or a file cannot be read or written. |
+| `init [dir] --site <url> --agents-md` | Also adds the note for coding agents to `AGENTS.md` in the working directory. | As `init`, and `1` if `AGENTS.md` cannot be read or has a begin marker without an end marker. |
 | `init [dir] --site <url> --dry-run` | Prints that config to stdout and writes nothing. | `0`, or `1` if `dir` is missing or has no HTML pages, or a file cannot be read. |
 | `check [outDir]` | Reads the built files and reports validation findings without writing. | `1` on errors, or on warnings with `--strict`. Otherwise `0`. |
 
@@ -101,6 +121,7 @@ For framework exports, run `agentmarkup check out --strict` (Next.js) or `agentm
 - `--strict` — (check) treat warnings as failures.
 - `--site <url>` - (init, required) absolute `http(s)` URL the site is published at.
 - `--name <text>` - (init) site name.
+- `--agents-md` - (init) also add a note for coding agents to `AGENTS.md`. With `--dry-run` nothing is written.
 - `--force` - (init) overwrite an existing config. An older `agentmarkup.config.js` or `.cjs` is kept, and the new `.mjs` file takes precedence over it.
 - `-h, --help`, `-v, --version`.
 

@@ -1,4 +1,4 @@
-import { writeFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { printReport } from '@agentmarkup/core';
 import {
@@ -7,6 +7,7 @@ import {
   resolveConfigFile,
   resolveOutDir,
 } from './config.js';
+import { AGENT_NOTE, AGENT_NOTE_FILE, mergeAgentNote } from './agent-note.js';
 import { createConfig, INIT_CONFIG_FILE } from './init.js';
 import {
   checkStaticOutputWithoutConfig,
@@ -30,6 +31,7 @@ Options:
   --site <url>      (init only, required) Absolute http(s) URL the site is published at.
   --name <text>     (init only) Site name. Defaults to the homepage og:site_name, its <title>, then the hostname.
   --force           (init only) Overwrite an existing config.
+  --agents-md       (init only) Also add a note for coding agents to AGENTS.md in the cwd.
   -h, --help        Show this help.
   -v, --version     Show the CLI version.
 
@@ -48,6 +50,7 @@ interface ParsedArgs {
   site?: string;
   name?: string;
   force: boolean;
+  agentsMd: boolean;
   help: boolean;
   version: boolean;
 }
@@ -66,6 +69,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
     dryRun: false,
     strict: false,
     force: false,
+    agentsMd: false,
     help: false,
     version: false,
   };
@@ -90,6 +94,9 @@ export function parseArgs(argv: string[]): ParsedArgs {
         break;
       case '--force':
         parsed.force = true;
+        break;
+      case '--agents-md':
+        parsed.agentsMd = true;
         break;
       default: {
         const [, flag, inline] = arg.match(/^(--(?:config|site|name))(?:=([\s\S]*))?$/) ?? [];
@@ -127,6 +134,9 @@ export function parseArgs(argv: string[]): ParsedArgs {
       if (parsed[option]) {
         throw new Error(`--${option} is only supported by init`);
       }
+    }
+    if (parsed.agentsMd) {
+      throw new Error('--agents-md is only supported by init');
     }
   }
   return parsed;
@@ -255,8 +265,16 @@ async function runInit(args: ParsedArgs, cwd: string): Promise<number> {
     }
     if (args.dryRun) {
       process.stdout.write(source);
+      if (args.agentsMd) {
+        process.stderr.write(`dry-run: ${AGENT_NOTE_FILE} is not written\n`);
+      }
       return 0;
     }
+
+    // Read AGENTS.md before writing anything, so a problem there leaves no half-done setup.
+    const notePath = join(cwd, AGENT_NOTE_FILE);
+    const noteBefore = args.agentsMd ? await readIfPresent(notePath) : undefined;
+    const note = args.agentsMd ? mergeAgentNote(noteBefore) : undefined;
 
     await writeFile(join(cwd, INIT_CONFIG_FILE), source, {
       encoding: 'utf8',
@@ -265,6 +283,24 @@ async function runInit(args: ParsedArgs, cwd: string): Promise<number> {
     process.stdout.write(
       `Wrote ${INIT_CONFIG_FILE} (${pageCount} page(s)). Review it, then run "agentmarkup generate".\n`
     );
+    if (note === undefined) {
+      process.stdout.write(
+        `To have coding agents keep these files current, add this line to ${AGENT_NOTE_FILE} or CLAUDE.md, or let init write it with --agents-md:\n  ${AGENT_NOTE}\n`
+      );
+    } else {
+      if (note === noteBefore) {
+        process.stdout.write(`${AGENT_NOTE_FILE} already has the agentmarkup note.\n`);
+      } else {
+        await writeFile(notePath, note, 'utf8');
+        process.stdout.write(`Added the agentmarkup note to ${AGENT_NOTE_FILE}.\n`);
+      }
+      const claudeMd = await readIfPresent(join(cwd, 'CLAUDE.md'));
+      if (claudeMd !== undefined && !claudeMd.includes(`@${AGENT_NOTE_FILE}`)) {
+        process.stdout.write(
+          `CLAUDE.md is present, so Claude Code does not read ${AGENT_NOTE_FILE} by itself. Add the line "@${AGENT_NOTE_FILE}" to CLAUDE.md.\n`
+        );
+      }
+    }
     if (existing && basename(existing) !== INIT_CONFIG_FILE) {
       process.stderr.write(
         `warning: ${existing} is still present; ${INIT_CONFIG_FILE} takes precedence over it.\n`
@@ -274,6 +310,15 @@ async function runInit(args: ParsedArgs, cwd: string): Promise<number> {
   } catch (error) {
     process.stderr.write(`agentmarkup: ${errorMessage(error)}\n`);
     return 1;
+  }
+}
+
+async function readIfPresent(path: string): Promise<string | undefined> {
+  try {
+    return await readFile(path, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    throw error;
   }
 }
 
