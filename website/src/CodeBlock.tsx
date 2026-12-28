@@ -1,5 +1,13 @@
 import { useState } from 'react'
 
+// Cloudflare's email obfuscation reads `pkg@1.2.3` as an address and replaces it in
+// the served HTML, so a fetch-based agent gets "[email protected]" instead of the
+// command. The comment pair is Cloudflare's documented opt-out for a stretch of HTML.
+function codeHtml(code: string): string {
+  const escaped = code.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  return `<!--email_off-->${escaped}<!--/email_off-->`
+}
+
 function CodeBlock({ code, maxHeight }: { code: string; maxHeight?: string }) {
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'error'>('idle')
   const lines = code.split('\n')
@@ -45,7 +53,7 @@ function CodeBlock({ code, maxHeight }: { code: string; maxHeight?: string }) {
               <span key={i}>{i + 1}</span>
             ))}
           </span>
-          <span className="code-content">{code}</span>
+          <span className="code-content" dangerouslySetInnerHTML={{ __html: codeHtml(code) }} />
         </code>
       </pre>
     </div>
