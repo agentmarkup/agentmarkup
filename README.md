@@ -119,7 +119,7 @@ For AI-readiness work on this site (llms.txt, JSON-LD, AI crawler rules, markdow
 
 For a static folder, `npx @agentmarkup/cli init ./site --site https://example.com --agents-md` writes the line into `AGENTS.md`. Recent versions of Claude Code read `AGENTS.md` only when the project has no `CLAUDE.md`. Where it has one, add the line `@AGENTS.md` to it.
 
-A coding agent that runs on your machine can also call agentmarkup as tools. `npx -y @agentmarkup/cli@0.10.0 mcp` starts a local connector (an MCP server on stdio) with three tools: `check_site_files`, `generate_llms_txt` and `ai_crawler_robots_rules`. None of them writes a file, and the server loads no config. See [Connector for coding agents (MCP)](./packages/cli/README.md#connector-for-coding-agents-mcp) for the setup in Claude Code, Codex and Cursor. The Claude Code plugin below bundles it.
+A coding agent that runs on your machine can also call agentmarkup as tools. `npx -y @agentmarkup/cli@0.10.1 mcp` starts a local connector (an MCP server on stdio) with three tools: `check_site_files`, `generate_llms_txt` and `ai_crawler_robots_rules`. None of them writes a file, and the server loads no config. See [Connector for coding agents (MCP)](./packages/cli/README.md#connector-for-coding-agents-mcp) for the setup in Claude Code, Codex and Cursor. The Claude Code plugin below bundles it.
 
 ## Verify the build and the live site
 
@@ -201,7 +201,7 @@ Then, in the repo you want to set up, say what you want, for example "set up llm
 
 It works out which layer owns your final HTML, installs the matching package, patches the config, builds, and audits the result. Inspecting your repo is read-only; it asks for approval as a single plan before installing anything, writing config, running a build, or making an outbound audit request.
 
-From plugin 0.4.0, Claude Code also starts the plugin's local connector with `npx -y @agentmarkup/cli@0.10.0 mcp` when the plugin is enabled. That start is not part of the plan.
+From plugin 0.4.0, Claude Code also starts the plugin's local connector with `npx -y @agentmarkup/cli@0.10.1 mcp` when the plugin is enabled. That start is not part of the plan.
 
 Plugin source lives in [plugins/agentmarkup](./plugins/agentmarkup).
 
