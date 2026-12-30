@@ -22,9 +22,13 @@ When `markdownPages.enabled` is on, `generateLlmsTxt()` prefers same-site markdo
 
 Markdown mirrors render HTML tables as GFM pipe tables. A cell that spans several columns is followed by empty cells, and `rowspan` is not handled. A page longer than 16 Mi characters gets a warning and no generated mirror, so nothing links to one.
 
+In mirror prose, page text gets a backslash before `[`, `]`, a backtick and `<`, and before an `&` that starts a character reference, so text that a page shows as an escaped tag stays text. A backslash is doubled unless a letter or digit follows it. Code is delimited, not escaped. Elements with `aria-hidden="true"` are left out with everything inside them. A link with a `javascript:`, `vbscript:` or `data:` target keeps its label and loses the target, and other link targets are percent-encoded where needed. A mirror that would start with a `---` line starts with `***` instead, so it is not read as front matter.
+
+The `Source:` line of a generated mirror and the canonical `Link` header of a mirror use the first canonical link of the page that is an absolute http(s) URL with an ordinary host name and no credentials. Without one they use the page URL built from `site`. When `llms-full.txt` inlines a mirror, it removes at most the title, description and `Source:` line that the generator writes at the top and keeps the rest of the mirror in full.
+
 `markdownPages.exclude` takes page paths that should not get a mirror, matched the same way as `pages[].path`. Use it for pages that exist but are not content an agent should fetch - a `404` page is the common case, since mirroring one publishes a URL that answers 200 with "not found" text and canonicalises to a URL that 404s. Excluded pages are skipped everywhere consistently: no `.md` file, no `text/markdown` alternate link, no canonical `Link` header, no markdown URL in `llms.txt`, and no "missing mirror" validation warning.
 
-Three kinds of page file names are handled with a warning. A page with `?`, `#`, a backslash, a control character or a `.` or `..` segment in its file name, or a file name that ends in `.html.html` or is only `.html`, gets no mirror, because its path would be read as the path of another page. When two files have the same URL, such as `a b.html` and `a%20b.html` or `docs.html` and `docs/index.html`, only one gets a mirror: a lower-case `index.html` before `INDEX.html`, then the name without percent-escapes, then the shorter one. Percent-escapes are compared decoded, so `do%63s.html` has the URL of `docs.html` and `docs/%69ndex.html` that of `docs/index.html`. A page with `*` or `:` in its mirror path keeps the mirror but gets no canonical `Link` rule in `_headers`, where those characters are wildcards and placeholders.
+Three kinds of page file names are handled with a warning. A page with `?`, `#`, a backslash, a control character or a `.` or `..` segment in its file name, or a file name that ends in `.html.html` or is only `.html`, gets no mirror, because its path would be read as the path of another page. When two files have the same URL, such as `a b.html` and `a%20b.html` or `docs.html` and `docs/index.html`, only one gets a mirror: a lower-case `index.html` before `INDEX.html`, then the name without percent-escapes, then the shorter one. Percent-escapes are compared decoded, so `do%63s.html` has the URL of `docs.html` and `docs/%69ndex.html` that of `docs/index.html`. A page with `*` or `:` in its mirror path keeps the mirror but gets no canonical `Link` rule in `_headers`, where those characters are wildcards and placeholders. In a custom pipeline, `mirrorPathIssue`, `findMirrorOwners` and `isPageTooLong` make the same decisions, and `mirrorPathWarning`, `mirrorOwnerWarning` and `missingMirrorWarning` return the matching findings.
 
 ```ts
 import {
@@ -120,6 +124,10 @@ const schemaIssues = validateExistingJsonLd(builtHtml, '/pricing/');
 
 When `agentCard` is enabled, provide a `version`, at least one `supportedInterfaces` entry, and a non-empty description through either the top-level `description` or `agentCard.description`. Use `validateAgentCardConfig()` if you want to preflight that config before generation.
 
+`generateMarkdownCanonicalHeaders`, `patchMarkdownCanonicalHeaders` and `patchHeadersFile` throw for a `markdownPath` that does not start with `/` or contains `*` or `:`, for a `canonicalUrl` that is not an absolute http(s) URL, and for a path or value that contains a control character.
+
+`patchHeadersFile` writes the `Content-Signal` rule as a marked block of its own. When the file already has a rule block for the same path (by default `/*`), the marked lines go inside that block instead of into a second block with that path, and a file patched in the older form is converted on the next run. If that block sets a `Content-Signal` header itself, nothing is added: the site's own line stays, and `check` warns when it differs from the config.
+
 ## Process a static directory
 
 Astro, Nuxt and the CLI share the Node-only processor. Import it from `@agentmarkup/core/node` in a build script.
@@ -133,7 +141,7 @@ const result = await processStaticOutput(
 );
 ```
 
-Use `dry-run` to preview generation without writing. Both generation modes can read an optional `publicDir` for curated assets missing from `outDir`. The `check` mode inspects only the files in `outDir` and never writes. All three return `validationResults`, `errorCount` and `warningCount`.
+Use `dry-run` to preview generation without writing. Both generation modes can read an optional `publicDir` for curated assets missing from `outDir`. The `check` mode inspects only the files in `outDir` and never writes. All three return `validationResults`, `errorCount` and `warningCount`. `printReport` shows control characters in their paths and messages as visible text such as `\x1b`. The results keep the raw text, so pass a field through `sanitizeForTerminal` before you print it yourself.
 
 Two more helpers on the same entry work without a config. `checkStaticOutputWithoutConfig(outDir)` validates the machine-readable files already in a directory and returns the same result shape. It never writes, and an absent file is not a finding. `listStaticPages(outDir)` returns each page's `file`, `pagePath`, `title`, `description` and `siteName`, sorted by file, without framework fallback files.
 
@@ -145,6 +153,8 @@ const pages = await listStaticPages('site');
 ```
 
 The processor leaves [recognized Next.js and Nuxt fallback files](https://github.com/agentmarkup/agentmarkup/blob/main/packages/cli/README.md#commands) at the output root unchanged and still validates any existing JSON-LD. To apply normal page processing to a fallback, list its path in `pages`.
+
+A `.html` file that contains no tag, comment or doctype, such as a search engine's site verification file, is not a page. The processor leaves it byte-identical, reports nothing about it and does not count it, and `listStaticPages` leaves it out. `isHtmlDocument(html)` on the main entry is the same test.
 
 For the example above, a built `guide/index.html` produces `guide.md` and a public link to `/docs/guide.md`. For a custom pipeline, use `getSiteBasePath(site)` with `generateLlmsTxtDiscoveryLink(basePath)` and `generateMarkdownAlternateLink(pagePath, basePath)`. Use `buildAbsoluteMarkdownUrl(site, pagePath)` as the key in `generateLlmsFullTxt`'s `contentByUrl` map. Query strings and fragments stay on links and do not change the file lookup.
 

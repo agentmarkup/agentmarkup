@@ -9,7 +9,10 @@ npx @agentmarkup/audit https://example.com/guide/
 npx @agentmarkup/audit https://example.com/guide/ --score --json
 
 # Bare domains are normalized to https://
-npx @agentmarkup/audit example.com --timeout 15000`
+npx @agentmarkup/audit example.com --timeout 15000
+
+# Raise the total time budget for a slow site
+npx @agentmarkup/audit https://example.com --deadline 120000`
 
 const ciExample = `# .github/workflows/ci.yml (excerpt)
 - run: npx @agentmarkup/audit https://example.com`
@@ -57,6 +60,16 @@ function Audit() {
             the hosted checker. Simulated crawler responses do not affect the
             score. A site can score 100/100 while the requested page returns a 404.
             If the result is provisional, check which requests failed and run it again.
+          </p>
+          <p>
+            <code>--timeout &lt;ms&gt;</code> limits one resource, redirects
+            included (default <code>10000</code>). <code>--deadline &lt;ms&gt;</code>{' '}
+            is the total time budget for the page and resource requests of one
+            run (default <code>60000</code>). When the budget runs out, the audit
+            stops making requests and reports what it has. The text report says
+            so and the JSON report has <code>"deadlineExceeded": true</code>. The
+            separate <code>--score</code> check is not cut by{' '}
+            <code>--deadline</code>: it has its own 25-second budget.
           </p>
         </section>
 
@@ -128,7 +141,9 @@ function Audit() {
             Run this step after deployment. The command exits with <code>0</code> for
             passes and warnings, <code>1</code> for errors, and <code>2</code> for
             invalid arguments such as multiple URLs. Adding <code>--score</code>{' '}
-            leaves those exit codes unchanged.
+            leaves those exit codes unchanged. A run cut by{' '}
+            <code>--deadline</code> has no exit code of its own, so a gate should
+            also check <code>deadlineExceeded</code> in the <code>--json</code> report.
           </p>
           <CodeBlock code={ciExample} />
         </section>

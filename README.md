@@ -91,7 +91,7 @@ On build, the adapters can:
 - patch or create `_headers`, or merge server header rules, with the `Content-Signal` header and canonical `Link` headers for markdown mirrors
 - report deterministic validation warnings and errors in the terminal, including markdown alternate-link and mirror-coverage issues
 
-The build preserves curated `llms.txt` files and matching crawler rules by default. Set `llmsTxt.replaceExisting` to regenerate the manifest. The adapters skip schema types already present on a page. Setting `jsonLd.replaceExistingTypes` injects the configured schemas alongside the existing scripts, which can create duplicates.
+The build preserves curated `llms.txt` files and matching crawler rules by default. Set `llmsTxt.replaceExisting` to regenerate the manifest. The adapters skip schema types already present on a page. Setting `jsonLd.replaceExistingTypes` injects the configured schemas alongside the existing scripts, which can create duplicates. When `_headers` already has a rule block for the `Content-Signal` path (by default `/*`), the marked `Content-Signal` lines go inside that block, and nothing is added if the block sets `Content-Signal` itself. A `.html` file that contains no HTML markup, such as a search engine's site verification file, is not treated as a page, and agentmarkup leaves it byte-identical.
 
 Optional A2A Agent Card support is intentionally narrow. If you already run a real A2A-compatible agent service, agentmarkup can emit a static `/.well-known/agent-card.json` discovery file for that service from the same build pipeline. It does not implement the A2A runtime protocol or agent server itself. When you enable `agentCard`, provide a `version`, at least one `supportedInterfaces` entry, and a non-empty description through either the top-level `description` or `agentCard.description`.
 
@@ -131,7 +131,7 @@ pnpm exec agentmarkup generate ./dist
 pnpm exec agentmarkup check ./dist --strict
 ```
 
-`check` reads one output directory without changing it. Use `out` for a Next.js static export or `.output/public` for Nuxt. The `--strict` flag makes warnings fail CI, including a missing configured mirror, a missing JSON-LD type or a mismatched crawler rule.
+`check` reads one output directory without changing it. Use `out` for a Next.js static export or `.output/public` for Nuxt. The `--strict` flag makes warnings fail CI, including a missing configured mirror, a missing JSON-LD type or a mismatched crawler rule. It also fails on the warnings for a page file name that cannot be addressed as a URL path, two files with the same URL and a page too long for a mirror, which the [core guide](./packages/core/README.md#usage) describes.
 
 A plain folder of HTML with no `package.json` needs no install. `init` writes `agentmarkup.config.mjs` from the pages it finds, `generate` writes the files and `check` validates them. Run it from the parent of the folder you publish.
 

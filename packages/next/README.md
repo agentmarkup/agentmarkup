@@ -116,6 +116,8 @@ Important: `@agentmarkup/next` is a final-output adapter. It works best where Ne
 
 Markdown mirrors are optional. They are usually most useful for thin, noisy, or client-rendered HTML where the raw page is a weak fetch target for agents. Use `markdownPages.exclude` for pages that exist but are not content an agent should fetch: mirroring a `404` page publishes a `/404.md` that answers 200 with "not found" text and canonicalises to a URL that 404s. Excluded pages get no `.md` file, no `text/markdown` alternate link, no canonical `Link` header, no markdown URL in `llms.txt`, and no "missing mirror" warning. The generated `.md` files stay directly fetchable for agents, while their server headers or `_headers` entries point search engines back at the HTML page as canonical.
 
+Some pages get a warning and no generated mirror: a file name that cannot be addressed as a URL path, such as one with `?` or `#`, and a page longer than 16 Mi characters. When two file names stand for the same URL, such as `a b.html` and `a%20b.html`, one keeps its mirror and the other gets a warning. A `.html` file that contains no HTML markup, such as a search engine's site verification file, is not treated as a page, and agentmarkup leaves it unchanged. The [`@agentmarkup/core` guide](https://github.com/agentmarkup/agentmarkup/blob/main/packages/core/README.md#usage) lists the rules.
+
 `llmsTxt.whenToUse` takes a short list of the concrete jobs your site is right for, rendered as a labelled bullet list in the free-form part of `llms.txt` before the first `##` section. It tells an agent when to reach for you, which a list of links does not. Be specific about the tasks, and say what the site is not for.
 
 When markdown mirrors are enabled, same-site page entries in `llms.txt` automatically point at the generated `.md` mirrors by default. Set `llmsTxt.preferMarkdownMirrors: false` if you want `llms.txt` to keep linking to HTML routes instead.
@@ -133,6 +135,7 @@ On a Next server, the generated header rules already include the mount. The adap
 The package entry re-exports core helpers such as `generateJsonLdTags` and the Next adapter types, including `NextAdapterLike`. For client-side code import browser-safe helpers directly from `@agentmarkup/core`.
 
 - Static export gets the full file-emission flow: HTML patching, markdown mirrors, `llms.txt`, `llms-full.txt`, `robots.txt`, and `_headers`.
+- When `_headers` already has a rule block for the `Content-Signal` path, the marked `Content-Signal` lines go inside that block, and nothing is added if the block sets `Content-Signal` itself.
 - Server deployments still get generated root assets plus merged `headers()` rules for `Content-Signal` and markdown canonicals.
 - On server deployments, generated root assets are written into your app's `public/` directory so Next can serve them. Keep that in mind if you are comparing builds with different configs or checking generated files into source control.
 - JSON-LD, discovery-link, and markdown-alternate injection only apply where Next emits HTML files at build time. Fully dynamic server-rendered routes should use the re-exported `@agentmarkup/core` helpers directly inside their own layout or page code.

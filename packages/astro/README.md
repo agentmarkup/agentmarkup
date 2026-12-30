@@ -111,7 +111,9 @@ If Astro serves the site at `/docs/`, use `site: 'https://example.com/docs/'` in
 
 Markdown mirrors are optional. They work best for thin, noisy or client-rendered HTML. Add a `404` page to `markdownPages.exclude` to avoid publishing a `/404.md` that returns a successful response with a “not found” message. Excluded pages get no generated mirror, alternate link, canonical header, Markdown URL in `llms.txt` or missing-mirror warning.
 
-Set `markdownPages.replaceExisting` to regenerate curated mirrors. In `_headers`, agentmarkup updates its marked blocks and preserves rules outside them.
+Set `markdownPages.replaceExisting` to regenerate curated mirrors. In `_headers`, agentmarkup updates its marked blocks and preserves rules outside them. When the file already has a rule block for the `Content-Signal` path (by default `/*`), the marked `Content-Signal` lines go inside that block, and nothing is added if the block sets `Content-Signal` itself.
+
+Some pages get a warning and no generated mirror: a file name that cannot be addressed as a URL path, such as one with `?` or `#`, and a page longer than 16 Mi characters. When two files have the same URL, such as `docs.html` and `docs/index.html`, one keeps its mirror and the other gets a warning. A `.html` file that contains no HTML markup, such as a search engine's site verification file, is not treated as a page, and agentmarkup leaves it unchanged. The [`@agentmarkup/core` guide](https://github.com/agentmarkup/agentmarkup/blob/main/packages/core/README.md#usage) lists the rules.
 
 Canonical `Link` headers point each Markdown mirror back to the HTML page. Agents can fetch the mirror directly.
 

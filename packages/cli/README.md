@@ -190,9 +190,13 @@ Run one command per output directory. Extra directories, unknown options and opt
 
 With a config, `check` warns about missing configured manifests, Agent Cards, JSON-LD types and Markdown mirrors, including pages outside the manifest. It also checks the configured crawler rules in `robots.txt` and the `Content-Signal` path and directives in `_headers`. An empty `llms.txt`, `llms-full.txt` or Agent Card fails validation even without `--strict`.
 
+With `markdownPages` enabled, `generate` and `check` also warn about a page whose file name cannot be addressed as a URL path, such as one with `?` or `#`, about a page that has the same URL as another file, such as `docs.html` and `docs/index.html`, and about a page longer than 16 Mi characters that has no mirror. `check --strict` fails on these warnings. The [`@agentmarkup/core` guide](https://github.com/agentmarkup/agentmarkup/blob/main/packages/core/README.md#usage) lists the rules. Findings and error messages show control characters as visible text such as `\x1b`.
+
 For a site mounted at `https://example.com/docs/`, set `site` to that URL and point the CLI at the directory containing the site's `index.html`. With mirrors enabled, `index.md` sits alongside it and the homepage advertises `/docs/index.md`. The check accepts the configured Content-Signal path or its mounted equivalent, such as `/docs/*` for a Next.js export.
 
 For framework exports, run `agentmarkup check out --strict` (Next.js) or `agentmarkup check .output/public --strict` (Nuxt) with the same config used in the build. Both `generate` and `check` recognize root Next.js error files (`404.html`, `500.html`, `_not-found.html`) and Nuxt client fallbacks (`200.html`, `404.html`) by their framework markup. They still validate existing JSON-LD there, but skip content, schema coverage and mirror requirements. Nested paths, ordinary HTML and paths listed in `pages` keep the full checks.
+
+A `.html` file that contains no HTML markup, such as a search engine's site verification file, is not a page. `generate` leaves it byte-identical, `check` reports nothing about it and does not count it, and `init` does not list it.
 
 ### Options
 
@@ -215,6 +219,8 @@ Explicit argument → config `outDir` → common build defaults (`dist`, `build`
 `llmsTxt.whenToUse` takes a short list of the concrete jobs your site is right for, rendered as a labelled bullet list in the free-form part of `llms.txt` before the first `##` section. It tells an agent when to reach for you, which a list of links does not. Be specific about the tasks, and say what the site is not for.
 
 The build preserves curated `llms.txt` files, Markdown mirrors, crawler rules and page JSON-LD by default. Use `llmsTxt.replaceExisting` or `markdownPages.replaceExisting` to regenerate those files. Setting `jsonLd.replaceExistingTypes` adds configured schemas even when their types already exist, leaving the original scripts in place. Use `markdownPages.exclude` to skip pages such as a `404` page.
+
+When `_headers` already has a rule block for the `Content-Signal` path (by default `/*`), the marked `Content-Signal` lines go inside that block, and nothing is added if the block sets `Content-Signal` itself. A file without such a block gets a marked block of its own.
 
 ## Programmatic API
 
