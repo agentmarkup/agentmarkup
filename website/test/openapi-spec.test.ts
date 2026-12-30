@@ -126,4 +126,25 @@ describe('published OpenAPI document', () => {
       'samplePageMarkdown',
     ])
   })
+
+  it('documents every top-level field the checker response is built with', () => {
+    const worker = readFileSync(`${websiteRoot}/public/_worker.js`, 'utf8')
+    const body = worker.match(/const responseBody = \{\n([\s\S]*?)\n {4}\};/)
+    expect(body).not.toBeNull()
+    const emitted = Array.from(body![1].matchAll(/^ {6}([A-Za-z]+)[,:]/gm), (m) => m[1])
+    expect(emitted).toContain('notFoundProbe')
+    expect(emitted).toContain('storage')
+
+    const check = spec.components.schemas.SiteCheckResponse as {
+      properties: Record<string, { properties?: { reason?: { enum: string[] } } }>
+    }
+    for (const name of emitted) {
+      expect(check.properties).toHaveProperty(name)
+    }
+
+    const reasons = new Set(
+      Array.from(worker.matchAll(/persisted: false,?\s*reason: '([a-z-]+)'/g), (m) => m[1])
+    )
+    expect(new Set(check.properties.storage.properties?.reason?.enum)).toEqual(reasons)
+  })
 })

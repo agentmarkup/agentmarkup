@@ -1406,6 +1406,10 @@
             ],
             "description": "How the sitemap URL was discovered."
           },
+          "notFoundProbe": {
+            "$ref": "#/components/schemas/RemoteResource",
+            "description": "One request to a path no real route should claim, fetched without following redirects, so a real 404 can be told from a soft 404."
+          },
           "samplePage": {
             "oneOf": [
               {
@@ -1435,6 +1439,32 @@
           },
           "protection": {
             "$ref": "#/components/schemas/ProtectionStatus"
+          },
+          "storage": {
+            "type": "object",
+            "description": "Whether this request wrote a history row.",
+            "required": [
+              "persisted"
+            ],
+            "properties": {
+              "persisted": {
+                "type": "boolean"
+              },
+              "reason": {
+                "type": "string",
+                "enum": [
+                  "served-from-cache",
+                  "binding-not-configured",
+                  "schema-unavailable",
+                  "database-write-failed"
+                ],
+                "description": "Present when `persisted` is false."
+              },
+              "binding": {
+                "type": "string",
+                "description": "Present when `persisted` is true."
+              }
+            }
           }
         }
       },
