@@ -23,6 +23,7 @@ import {
   hasMarkdownAlternateLink,
   injectHeadContent,
   injectJsonLdTags,
+  isHtmlDocument,
   markdownHrefForPagePath,
   mirrorOwnerWarning,
   mirrorPathIssue,
@@ -85,10 +86,11 @@ export async function processNextBuildOutput(
     options.distDir,
     htmlFilesFromOutputs
   );
-  const htmlFiles =
+  const htmlFiles = await keepHtmlDocuments(
     htmlFilesFromOutputs.length > 0
       ? htmlFilesFromOutputs
-      : await collectProcessableHtmlFiles(target.htmlRoots, nextConfig);
+      : await collectProcessableHtmlFiles(target.htmlRoots, nextConfig)
+  );
   const resolvedLlmsSections = resolveLlmsTxtSections(config);
   const markdownByUrl: Record<string, string> = {};
   const availableMarkdownUrls = new Set<string>();
@@ -626,6 +628,18 @@ async function collectProcessableHtmlFiles(
   return entries.sort((left, right) =>
     left.publicPagePath.localeCompare(right.publicPagePath)
   );
+}
+
+/**
+ * A `.html` file without markup, such as the file a search engine asks for to verify a
+ * site, is not a page. Left out here, it stays exactly as it is.
+ */
+async function keepHtmlDocuments(entries: HtmlFileEntry[]): Promise<HtmlFileEntry[]> {
+  const pages: HtmlFileEntry[] = [];
+  for (const entry of entries) {
+    if (isHtmlDocument(await readFile(entry.filePath, 'utf8'))) pages.push(entry);
+  }
+  return pages;
 }
 
 /** `bob#x.html` is cut to the page path of `bob.html` and must not take its place. */

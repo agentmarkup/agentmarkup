@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { build } from 'vite';
 import type { Plugin } from 'vite';
@@ -576,6 +576,38 @@ describe('agentmarkup integration', () => {
     // Note: public/robots.txt is not copied into the bundle during programmatic
     // Vite builds, so the robots.txt conflict warning cannot be tested here.
     // That path is covered by the unit test in robots-txt.test.ts.
+  });
+
+  it('leaves a site verification file from public as it is and reports nothing about it', async () => {
+    const name = 'google1234567890abcdef.html';
+    const verification = `google-site-verification: ${name}`;
+    const root = await createFixture({
+      'index.html':
+        '<html><head><title>Home</title></head><body><main><h1>Home</h1><p>Home text that is long enough to count as useful content for a reader.</p></main></body></html>',
+      [`public/${name}`]: verification,
+    });
+    const consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    await buildFixture(
+      root,
+      {
+        site: 'https://example.com',
+        name: 'Example',
+        llmsTxt: { sections: [{ title: 'Pages', entries: [{ title: 'Home', url: '/' }] }] },
+        llmsFullTxt: { enabled: true },
+        markdownPages: { enabled: true },
+        globalSchemas: [{ preset: 'webSite', name: 'Example', url: 'https://example.com' }],
+        validation: { warnOnMissingSchema: true },
+      },
+      ['index.html']
+    );
+
+    expect(await readDistFile(root, name)).toBe(verification);
+    expect((await readdir(join(root, 'dist'))).sort()).toEqual([
+      '_headers', name, 'index.html', 'index.md', 'llms-full.txt', 'llms.txt',
+    ]);
+    expect(await readDistFile(root, '_headers')).not.toContain('google');
+    expect(await readDistFile(root, 'llms-full.txt')).not.toContain('google');
+    expect(consoleSpy.mock.calls.flat().join('\n')).not.toContain('google1234567890abcdef');
   });
 
   it('reports thin HTML warnings from final emitted files', async () => {

@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { checkStaticOutputWithoutConfig, listStaticPages, processStaticOutput } from '../src/node.js';
+import { isHtmlDocument } from '../src/html.js';
 import { validateLlmsTxtLocalLinks } from '../src/validation/llms-txt.js';
 import { validateRobotsTxtSyntax } from '../src/validation/robots.js';
 
@@ -473,5 +474,78 @@ describe('processStaticOutput', () => {
     expect(rulePaths(await readFile(join(root, '_headers'), 'utf8')).sort()).toEqual([
       '/100%.md', '/a b.md', '/caf\u00e9.md',
     ]);
+  });
+});
+
+describe('a .html file that is not an HTML document', () => {
+  // The whole content of the file a search engine asks for to verify a site.
+  const name = 'google1234567890abcdef.html';
+  const verification = `google-site-verification: ${name}`;
+  const home =
+    '<html><head><title>Home</title></head><body><main><h1>Home</h1><p>Home text that is long enough to count as useful content for a reader.</p></main></body></html>';
+  const config = {
+    site: 'https://example.com',
+    name: 'Example',
+    llmsTxt: { sections: [{ title: 'Pages', entries: [{ title: 'Home', url: '/' }] }] },
+    llmsFullTxt: { enabled: true },
+    markdownPages: { enabled: true },
+    globalSchemas: [{ preset: 'webSite' as const, name: 'Example', url: 'https://example.com' }],
+    validation: { warnOnMissingSchema: true },
+  };
+  const withFile = () => site({ 'index.html': home, [name]: verification, [`deep/${name}`]: `${verification}\n` });
+  const withoutFile = () => site({ 'index.html': home });
+  const files = async (root: string) => (await readdir(root, { recursive: true })).sort();
+  /** A result without the one field that differs between two folders. */
+  const report = (result: Awaited<ReturnType<typeof processStaticOutput>>) => ({ ...result, outDir: '' });
+
+  it('tells text from markup', () => {
+    expect(isHtmlDocument(verification)).toBe(false);
+    expect(isHtmlDocument('')).toBe(false);
+    expect(isHtmlDocument('1 < 2 and 3 > 2\n')).toBe(false);
+    expect(isHtmlDocument('<!DOCTYPE html>')).toBe(true);
+    expect(isHtmlDocument('<HTML lang="en">')).toBe(true);
+    expect(isHtmlDocument('<main><p>Text.</p></main>')).toBe(true);
+    expect(isHtmlDocument('text</body>')).toBe(true);
+  });
+
+  it.each(['generate', 'dry-run'] as const)('%s leaves a site verification file as it is and counts no page', async (mode) => {
+    const root = await withFile();
+    const result = await processStaticOutput(config, { outDir: root, mode });
+    expect(await readFile(join(root, name), 'utf8')).toBe(verification);
+    expect(await readFile(join(root, 'deep', name), 'utf8')).toBe(`${verification}\n`);
+    expect(await files(root)).toEqual(
+      mode === 'generate'
+        ? ['_headers', 'deep', `deep/${name}`, name, 'index.html', 'index.md', 'llms-full.txt', 'llms.txt']
+        : ['deep', `deep/${name}`, name, 'index.html']
+    );
+    expect(result.htmlFilesProcessed).toBe(1);
+
+    const plain = await withoutFile();
+    expect(report(result)).toEqual(report(await processStaticOutput(config, { outDir: plain, mode })));
+    if (mode === 'generate') {
+      for (const file of ['_headers', 'llms-full.txt', 'llms.txt', 'index.md']) {
+        expect(await readFile(join(root, file), 'utf8'), file).toBe(await readFile(join(plain, file), 'utf8'));
+      }
+    }
+  });
+
+  it('check reports nothing about it, with a config and without one', async () => {
+    const root = await withFile();
+    const plain = await withoutFile();
+    for (const dir of [root, plain]) await processStaticOutput(config, { outDir: dir, mode: 'generate' });
+
+    const checked = await processStaticOutput(config, { outDir: root, mode: 'check' });
+    expect(checked.htmlFilesProcessed).toBe(1);
+    expect(report(checked)).toEqual(report(await processStaticOutput(config, { outDir: plain, mode: 'check' })));
+
+    const withoutConfig = await checkStaticOutputWithoutConfig(root);
+    expect(withoutConfig.htmlFilesProcessed).toBe(1);
+    expect(report(withoutConfig)).toEqual(report(await checkStaticOutputWithoutConfig(plain)));
+    expect(await readFile(join(root, name), 'utf8')).toBe(verification);
+  });
+
+  it('is not listed as a page', async () => {
+    const root = await withFile();
+    expect((await listStaticPages(root)).map(({ file }) => file)).toEqual(['index.html']);
   });
 });

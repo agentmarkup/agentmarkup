@@ -465,6 +465,36 @@ describe('@agentmarkup/cli check', () => {
   });
 });
 
+describe('@agentmarkup/cli and a .html file that is not an HTML document', () => {
+  // The whole content of the file a search engine asks for to verify a site.
+  const name = 'google1234567890abcdef.html';
+  const verification = `google-site-verification: ${name}`;
+
+  it('generate leaves a site verification file as it is and check --strict passes', async () => {
+    const fixture = await createFixture({
+      'agentmarkup.config.mjs': BASE_CONFIG,
+      // Long enough for a mirror that check --strict has nothing to say about.
+      'dist/index.html': page('Home').replace('</body>', `<p>${'Useful facts about the bakery. '.repeat(5)}</p></body>`),
+      [`dist/${name}`]: verification,
+    });
+
+    expect(await run(['generate'], { cwd: fixture.root })).toBe(0);
+    expect(await readFile(join(fixture.outDir, name), 'utf8')).toBe(verification);
+    expect((await readdir(fixture.outDir)).filter((file) => file.endsWith('.md'))).toEqual(['index.md']);
+    expect(await readFile(join(fixture.outDir, '_headers'), 'utf8')).not.toContain('google');
+
+    expect(await run(['check', '--strict'], { cwd: fixture.root })).toBe(0);
+    expect(stdout()).toContain('check PASSED — 1 page(s), 0 error(s), 0 warning(s)');
+    expect(await readFile(join(fixture.outDir, name), 'utf8')).toBe(verification);
+  });
+
+  it('check without a config counts no page for it and reports nothing', async () => {
+    const { root } = await createFixture({ ...HAND_WRITTEN, [`site/${name}`]: verification });
+    expect(await run(['check', 'site', '--strict'], { cwd: root })).toBe(0);
+    expect(stdout()).toContain('check PASSED — 3 page(s), 0 error(s), 0 warning(s)');
+  });
+});
+
 describe('@agentmarkup/cli resolution and errors', () => {
   it('keeps the original import error and identifies the failing config', async () => {
     const config = 'agentmarkup.config.mjs';

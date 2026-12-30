@@ -25,6 +25,7 @@ import {
   hasExistingJsonLdScripts,
   injectHeadContent,
   injectJsonLdTags,
+  isHtmlDocument,
   markdownFileNameFromHtmlFile,
   mirrorOwnerWarning,
   mirrorPathIssue,
@@ -131,7 +132,8 @@ export function agentmarkup(config: AgentMarkupConfig): Plugin {
     transformIndexHtml: {
       order: 'post',
       handler(html, ctx) {
-        if (isSsrBuild) {
+        // A file without markup, such as a site verification file, is not a page.
+        if (isSsrBuild || !isHtmlDocument(html)) {
           return html;
         }
 
@@ -420,7 +422,9 @@ export function agentmarkup(config: AgentMarkupConfig): Plugin {
         let preservedMarkdownPages = 0;
         const htmlAssets: Array<[string, AssetLike]> = Object.entries(bundle).flatMap(
           ([fileName, asset]) =>
-            fileName.endsWith('.html') && isAssetLike(asset)
+            fileName.endsWith('.html') &&
+            isAssetLike(asset) &&
+            isHtmlDocument(getAssetText(asset.source))
               ? [[fileName, asset]]
               : []
         );
@@ -817,6 +821,7 @@ async function processFinalOutput(
     if (fileName.endsWith('.html')) {
       if (!validate) continue;
       const html = await readFile(file, 'utf8');
+      if (!isHtmlDocument(html)) continue;
       const pagePath = resolveOutputPagePath(fileName);
       results.push(...validateHtmlContent(html, pagePath));
       if (

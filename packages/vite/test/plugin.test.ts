@@ -481,4 +481,69 @@ describe('agentmarkup plugin', () => {
     await plugin.closeBundle?.call(plugin);
     expect(consoleSpy).not.toHaveBeenCalled();
   });
+
+  describe('a .html file that is not an HTML document', () => {
+    // The whole content of the file a search engine asks for to verify a site.
+    const name = 'google1234567890abcdef.html';
+    const verification = `google-site-verification: ${name}`;
+    const config = {
+      site: 'https://example.com',
+      name: 'Example',
+      llmsTxt: { sections: [{ title: 'Pages', entries: [{ title: 'Home', url: '/' }] }] },
+      llmsFullTxt: { enabled: true },
+      markdownPages: { enabled: true },
+      validation: { warnOnMissingSchema: true },
+    };
+    const webSite = { preset: 'webSite' as const, name: 'Example', url: 'https://example.com' };
+    const printed = (spy: { mock: { calls: unknown[][] } }) => spy.mock.calls.flat().join('\n');
+
+    it.each([[], [webSite]])('transformIndexHtml returns a site verification file as it is (schemas: %#)', async (...globalSchemas) => {
+      const plugin = agentmarkup({ ...config, globalSchemas });
+      const consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+
+      plugin.buildStart?.call(plugin);
+      const result = await getTransformHandler(plugin)(verification, {
+        path: `/${name}`,
+        filename: `/virtual/build/${name}`,
+      } as IndexHtmlTransformContext);
+      await plugin.closeBundle?.call(plugin);
+
+      expect(result).toBe(verification);
+      expect(printed(consoleSpy)).not.toContain('google1234567890abcdef');
+      expect(printed(consoleSpy)).not.toContain('JSON-LD');
+    });
+
+    it('generateBundle gives it no mirror, header rule or finding', async () => {
+      const plugin = agentmarkup({ ...config, globalSchemas: [webSite] });
+      const consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+      const bundle = {
+        'index.html': {
+          type: 'asset',
+          source: '<html><head></head><body><main><h1>Home</h1><p>Home text.</p></main></body></html>',
+        },
+        [name]: { type: 'asset', source: verification },
+        [`deep/${name}`]: { type: 'asset', source: new TextEncoder().encode(verification) },
+      };
+      const emitFile = vi.fn();
+      type GenerateBundle = NonNullable<typeof plugin.generateBundle>;
+
+      plugin.buildStart?.call(plugin);
+      plugin.generateBundle?.call(
+        { emitFile } as unknown as Parameters<GenerateBundle>[0],
+        {} as Parameters<GenerateBundle>[0],
+        bundle as unknown as Parameters<GenerateBundle>[1]
+      );
+      await plugin.closeBundle?.call(plugin);
+
+      expect(bundle[name].source).toBe(verification);
+      expect(bundle[`deep/${name}`].source).toEqual(new TextEncoder().encode(verification));
+      const emitted = Object.fromEntries(
+        emitFile.mock.calls.map(([asset]) => [asset.fileName, asset.source])
+      );
+      expect(Object.keys(emitted).sort()).toEqual(['_headers', 'index.md', 'llms-full.txt', 'llms.txt']);
+      expect(emitted._headers).not.toContain('google');
+      expect(emitted['llms-full.txt']).not.toContain('google');
+      expect(printed(consoleSpy)).not.toContain('google1234567890abcdef');
+    });
+  });
 });

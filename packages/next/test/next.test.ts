@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import * as core from '@agentmarkup/core';
 import * as builtNext from '@agentmarkup/next';
@@ -733,6 +733,55 @@ describe('@agentmarkup/next', () => {
     );
     expect(result.markdownCanonicalHeadersCount).toBe(1);
     expect(consoleSpy.mock.calls.flat().join('\n')).toContain('cannot be addressed as written');
+  });
+
+  it.each(['the output folder', 'output metadata'])('leaves a site verification file as it is and counts no page for it (found through %s)', async (source) => {
+    // The whole content of the file a search engine asks for to verify a site.
+    const name = 'google1234567890abcdef.html';
+    const verification = `google-site-verification: ${name}`;
+    const home =
+      '<html><head><title>Home</title></head><body><main><h1>Home</h1><p>Body copy substantial enough for a useful markdown mirror.</p></main></body></html>';
+    const config = {
+      site: 'https://example.com',
+      name: 'Example',
+      llmsTxt: { sections: [{ title: 'Pages', entries: [{ title: 'Home', url: '/' }] }] },
+      llmsFullTxt: { enabled: true },
+      markdownPages: { enabled: true },
+      globalSchemas: [{ preset: 'webSite' as const, name: 'Example', url: 'https://example.com' }],
+      validation: { warnOnMissingSchema: true },
+    };
+    const run = async (files: Record<string, string>) => {
+      const root = await createFixture(files);
+      const staticFiles = Object.keys(files).map((file) => ({
+        filePath: join(root, file),
+        pathname: `/${file.slice('out/'.length)}`,
+      }));
+      const result = await processNextBuildOutput(config, {
+        projectDir: root,
+        nextConfig: { output: 'export' },
+        ...(source === 'output metadata' && { outputs: { staticFiles } }),
+      });
+      return { root, result };
+    };
+    const consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+
+    const { root, result } = await run({ 'out/index.html': home, [`out/${name}`]: verification });
+    const report = consoleSpy.mock.calls.flat().join('\n');
+    const plain = await run({ 'out/index.html': home });
+
+    expect(await readFile(join(root, 'out', name), 'utf8')).toBe(verification);
+    expect((await readdir(join(root, 'out'))).sort()).toEqual([
+      '_headers', name, 'index.html', 'index.md', 'llms-full.txt', 'llms.txt',
+    ]);
+    expect(result).toEqual(plain.result);
+    expect(result.markdownPages).toBe(1);
+    expect(result.markdownCanonicalHeadersCount).toBe(1);
+    for (const file of ['_headers', 'llms-full.txt', 'llms.txt', 'index.md', 'index.html']) {
+      expect(await readFile(join(root, 'out', file), 'utf8'), file).toBe(
+        await readFile(join(plain.root, 'out', file), 'utf8')
+      );
+    }
+    expect(report).not.toContain('google1234567890abcdef');
   });
 
   it('a page over the mirror length limit gets no alternate link, rule or content', async () => {

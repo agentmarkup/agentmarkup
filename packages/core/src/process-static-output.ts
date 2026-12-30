@@ -37,6 +37,7 @@ import {
   hasMarkdownAlternateLink,
   injectHeadContent,
   injectJsonLdTags,
+  isHtmlDocument,
   markdownFileNameFromHtmlFile,
   matchesPage,
   mirrorOwnerWarning,
@@ -120,7 +121,7 @@ export async function processStaticOutput(
   options: ProcessStaticOutputOptions
 ): Promise<ProcessStaticOutputResult> {
   const outDir = options.outDir;
-  const htmlFiles = await findHtmlFiles(outDir);
+  const htmlFiles = await findPageFiles(outDir);
 
   const base =
     options.mode === 'check'
@@ -150,7 +151,7 @@ function countFindings(results: ValidationResult[]) {
 export async function checkStaticOutputWithoutConfig(
   outDir: string
 ): Promise<ProcessStaticOutputResult> {
-  const htmlFiles = await findHtmlFiles(outDir);
+  const htmlFiles = await findPageFiles(outDir);
   const validationResults: ValidationResult[] = [];
   let jsonLdPages = 0;
   let markdownPages = 0;
@@ -253,7 +254,7 @@ export interface StaticPage {
 export async function listStaticPages(outDir: string): Promise<StaticPage[]> {
   const pages: StaticPage[] = [];
 
-  for (const htmlFile of await findHtmlFiles(outDir)) {
+  for (const htmlFile of await findPageFiles(outDir)) {
     const file = relative(outDir, htmlFile).split(sep).join('/');
     const html = await readFile(htmlFile, 'utf8');
     if (isFrameworkFallback(file, html)) continue;
@@ -857,6 +858,18 @@ async function findHtmlFiles(rootDir: string): Promise<string[]> {
   }
 
   return htmlFiles.sort();
+}
+
+/**
+ * The `.html` files that are pages. One that holds no markup, such as the file a search
+ * engine asks for to verify a site, is left out and so stays exactly as it is.
+ */
+async function findPageFiles(rootDir: string): Promise<string[]> {
+  const pageFiles: string[] = [];
+  for (const htmlFile of await findHtmlFiles(rootDir)) {
+    if (isHtmlDocument(await readFile(htmlFile, 'utf8'))) pageFiles.push(htmlFile);
+  }
+  return pageFiles;
 }
 
 /** File names of the pages that share a URL with another page, see `findMirrorOwners`. */

@@ -41,6 +41,15 @@ export function matchesPage(actual: string, configured: string): boolean {
   return normalizePagePath(actual) === normalizePagePath(configured);
 }
 
+/**
+ * False for a `.html` file that holds no markup at all, such as the file a search engine
+ * asks for to verify a site: one line of text that must stay exactly as it is. Such a
+ * file is not a page. A fragment without `<html>`, `<head>` or `<body>` still is one.
+ */
+export function isHtmlDocument(html: string): boolean {
+  return /<[a-z!/]/i.test(html);
+}
+
 export function injectJsonLdTags(html: string, tags: string): string {
   return injectHeadContent(html, tags);
 }

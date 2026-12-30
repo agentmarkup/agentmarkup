@@ -81,6 +81,7 @@ export {
   extractJsonLdScriptContents,
   injectHeadContent,
   injectJsonLdTags,
+  isHtmlDocument,
   markdownFileNameFromHtmlFile,
   isMarkdownPageExcluded,
   markdownHrefForPagePath,
