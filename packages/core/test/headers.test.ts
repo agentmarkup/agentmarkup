@@ -3,6 +3,7 @@ import {
   generateContentSignalHeaderValue,
   generateContentSignalHeaders,
   generateMarkdownCanonicalHeaders,
+  hasMatchingContentSignalHeaders,
   mirrorPathIssue,
   patchHeadersFile,
   patchMarkdownCanonicalHeaders,
@@ -40,8 +41,9 @@ describe('Content-Signal headers', () => {
   });
 
   it('preserves an existing matching Content-Signal block', () => {
+    // The site's block has another path. With the same path the file is converted, see CORE-HEADERS-MERGE.
     const existing = [
-      '/*',
+      '/llms.txt',
       '  X-Content-Type-Options: nosniff',
       '',
       '# BEGIN agentmarkup Content-Signal',
@@ -234,6 +236,169 @@ describe('Content-Signal headers', () => {
     });
     expect(headers).toContain('\n/docs/*\n  Content-Signal:');
     expect(headers).toContain('\n/a.md\n  Link:');
+  });
+
+  describe('CORE-HEADERS-MERGE: Content-Signal joins a rule block the site already has for its path', () => {
+    // Cloudflare Pages serves only the last block of a path, so a second block drops the site's headers.
+    const BEGIN = '# BEGIN agentmarkup Content-Signal';
+    const END = '# END agentmarkup Content-Signal';
+    const config = { aiTrain: 'no' } as const;
+    const SIGNAL = 'Content-Signal: ai-train=no, search=yes, ai-input=yes';
+    const userBlock = ['/*', '  X-Frame-Options: DENY', '  X-Test-First: one'];
+    const merged = [...userBlock, `  ${BEGIN}`, `  ${SIGNAL}`, `  ${END}`, ''].join('\n');
+    const pathLines = (headers: string, path: string) =>
+      headers.split('\n').filter((line) => line === path);
+
+    it('puts the managed lines inside the block, after its last header line', () => {
+      const patched = patchHeadersFile([...userBlock, ''].join('\n'), config);
+      expect(patched).toBe(merged);
+      expect(pathLines(patched, '/*')).toHaveLength(1);
+      expect(hasMatchingContentSignalHeaders(patched, config)).toBe(true);
+    });
+
+    it('handles a block at the end of a file without a trailing newline', () => {
+      expect(patchHeadersFile(userBlock.join('\n'), config)).toBe(merged);
+    });
+
+    it('keeps tab indentation', () => {
+      const existing = '/*\n\tX-Frame-Options: DENY\n';
+      expect(patchHeadersFile(existing, config)).toBe(
+        `${existing}\t${BEGIN}\n\t${SIGNAL}\n\t${END}\n`
+      );
+    });
+
+    it('changes nothing else in a file with several blocks, comments and empty lines', () => {
+      const before = ['# security', '/llms.txt', '  Cache-Control: public, max-age=300', '', '/docs/*'];
+      const own = ['  X-Frame-Options: DENY', '  # kept below the headers'];
+      const after = ['', '', '# other rules', '/*', '  X-Content-Type-Options: nosniff', '', ''];
+      const signalConfig = { ...config, path: '/docs/*' };
+      const patched = patchHeadersFile([...before, ...own, ...after].join('\n'), signalConfig);
+
+      expect(patched).toBe(
+        [...before, own[0], `  ${BEGIN}`, `  ${SIGNAL}`, `  ${END}`, own[1], ...after].join('\n')
+      );
+      expect(patchHeadersFile(patched, signalConfig)).toBe(patched);
+    });
+
+    it('uses the last block when the site repeats the path, the one Cloudflare Pages serves', () => {
+      const existing = '/*\n  X-One: 1\n\n/a\n  X-A: 1\n\n/*\n  X-Two: 2\n';
+      const patched = patchHeadersFile(existing, config);
+      expect(patched).toBe(`${existing}  ${BEGIN}\n  ${SIGNAL}\n  ${END}\n`);
+      expect(patchHeadersFile(patched, config)).toBe(patched);
+    });
+
+    it('joins the block of the mounted path', () => {
+      const options = { contentSignalBasePath: '/docs' };
+      const existing = '/*\n  X-Root: 1\n\n/docs/*\n  X-Docs: 1\n';
+      const patched = patchHeadersFile(existing, config, options);
+      expect(patched).toBe(`${existing}  ${BEGIN}\n  ${SIGNAL}\n  ${END}\n`);
+      expect(patchHeadersFile(patched, config, options)).toBe(patched);
+      expect(hasMatchingContentSignalHeaders(patched, config, '/docs')).toBe(true);
+    });
+
+    it('keeps the standalone block when no block of the site has the same path', () => {
+      const existing = '/docs/*\n  X-Frame-Options: DENY\n';
+      const standalone = `${existing}\n${BEGIN}\n/*\n  ${SIGNAL}\n${END}\n`;
+      const patched = patchHeadersFile(existing, config);
+      expect(patched).toBe(standalone);
+      expect(patchHeadersFile(patched, config)).toBe(standalone);
+      expect(patchHeadersFile(patchHeadersFile(patched, config), config)).toBe(standalone);
+      expect(patchHeadersFile(patched, {})).toBe(
+        standalone.replace('ai-train=no', 'ai-train=yes')
+      );
+    });
+
+    const standaloneBlock = [BEGIN, '/*', `  ${SIGNAL}`, END];
+    it.each([
+      ['at the end', [...userBlock, '', ...standaloneBlock, ''], merged],
+      ['at the start', [...standaloneBlock, '', ...userBlock, ''], merged],
+      [
+        'in the middle',
+        ['/a', '  X-A: 1', '', ...standaloneBlock, '', ...userBlock, ''],
+        `/a\n  X-A: 1\n\n${merged}`,
+      ],
+    ])('converts a file patched by an earlier version, standalone block %s', (_name, old, expected) => {
+      const patched = patchHeadersFile(old.join('\n'), config);
+
+      expect(patched).toBe(expected);
+      expect(pathLines(patched, '/*')).toHaveLength(1);
+      expect(pathLines(patched, BEGIN)).toHaveLength(0);
+      expect(patchHeadersFile(patched, config)).toBe(patched);
+    });
+
+    it('converts the exact output of the earlier version', () => {
+      const old = `${userBlock.join('\n')}\n\n${BEGIN}\n/*\n  ${SIGNAL}\n${END}\n`;
+      expect(patchHeadersFile(old, config)).toBe(merged);
+    });
+
+    it('is stable over repeated runs and replaces a changed value in place', () => {
+      const once = patchHeadersFile([...userBlock, '', '/b', '  X-B: 1', ''].join('\n'), config);
+      const twice = patchHeadersFile(once, config);
+      expect(once).toBe(`${merged}\n/b\n  X-B: 1\n`);
+      expect(twice).toBe(once);
+      expect(patchHeadersFile(twice, config)).toBe(once);
+
+      const changed = patchHeadersFile(once, { aiTrain: 'yes', search: 'no' });
+      expect(changed).toBe(once.replace(SIGNAL, 'Content-Signal: ai-train=yes, search=no, ai-input=yes'));
+      expect(changed.match(/Content-Signal:/g)).toHaveLength(1);
+    });
+
+    it('stays stable next to the Markdown canonical block', () => {
+      const options = {
+        markdownCanonicalEntries: [{ markdownPath: '/a.md', canonicalUrl: 'https://example.com/a' }],
+      };
+      const once = patchHeadersFile(userBlock.join('\n'), config, options);
+      expect(once).toBe(
+        `${merged}\n# BEGIN agentmarkup Markdown canonicals\n/a.md\n  Link: <https://example.com/a>; rel="canonical"\n\n# END agentmarkup Markdown canonicals\n`
+      );
+      expect(patchHeadersFile(once, config, options)).toBe(once);
+    });
+
+    it('does not take a rule of the managed Markdown block for a block of the site', () => {
+      const mirrorConfig = { ...config, path: '/a.md' };
+      const options = {
+        markdownCanonicalEntries: [{ markdownPath: '/a.md', canonicalUrl: 'https://example.com/a' }],
+      };
+      const once = patchHeadersFile(userBlock.join('\n'), mirrorConfig, options);
+      expect(once.match(/Content-Signal:/g)).toHaveLength(1);
+      expect(hasMatchingContentSignalHeaders(once, mirrorConfig)).toBe(true);
+      const twice = patchHeadersFile(once, mirrorConfig, options);
+      expect(twice).toBe(once);
+      expect(patchHeadersFile(twice, mirrorConfig, options)).toBe(once);
+      // The order the Vite adapter uses: Content-Signal first, canonicals after.
+      const split = patchMarkdownCanonicalHeaders(
+        patchHeadersFile(once, mirrorConfig),
+        options.markdownCanonicalEntries
+      );
+      expect(split.match(/Content-Signal:/g)).toHaveLength(1);
+    });
+
+    it('moves the managed lines out again when the configured path no longer has a block of the site', () => {
+      const moved = patchHeadersFile(merged, { ...config, path: '/docs/*' });
+      expect(moved).toBe(
+        `${userBlock.join('\n')}\n\n${BEGIN}\n/docs/*\n  ${SIGNAL}\n${END}\n`
+      );
+    });
+
+    it("leaves the site's own equal Content-Signal line alone", () => {
+      const existing = [...userBlock, '  content-signal: search=yes, ai-input=yes, ai-train=no', ''].join('\n');
+      expect(patchHeadersFile(existing, config)).toBe(existing);
+    });
+
+    it("adds no second Content-Signal line or block next to the site's own different one", () => {
+      const existing = [...userBlock, '  Content-Signal: ai-train=yes, search=yes, ai-input=yes', '', '/b', '  X-B: 1', ''].join('\n');
+      const patched = patchHeadersFile(existing, config);
+      expect(patched).toBe(existing);
+      expect(patched.match(/Content-Signal:/g)).toHaveLength(1);
+      expect(pathLines(patched, '/*')).toHaveLength(1);
+      expect(hasMatchingContentSignalHeaders(patched, config)).toBe(false);
+    });
+
+    it("removes an earlier standalone block that would hide the site's own Content-Signal block", () => {
+      const own = [...userBlock, '  Content-Signal: ai-train=yes, search=yes, ai-input=yes', ''].join('\n');
+      const old = `${own}\n${BEGIN}\n/*\n  ${SIGNAL}\n${END}\n`;
+      expect(patchHeadersFile(old, config)).toBe(own);
+    });
   });
 
   it.each([

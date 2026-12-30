@@ -139,12 +139,7 @@ export function patchHeadersFile(
         options.contentSignalBasePath
       ),
     };
-    nextHeaders = patchManagedHeadersBlock(nextHeaders, {
-      markerStart: CONTENT_SIGNAL_MARKER_START,
-      markerEnd: CONTENT_SIGNAL_MARKER_END,
-      block: generateContentSignalHeaders(signalConfig),
-      matches: (headers) => hasMatchingContentSignalHeaders(headers, signalConfig),
-    });
+    nextHeaders = patchContentSignalHeaders(nextHeaders, signalConfig);
   }
 
   if (options.markdownCanonicalEntries?.length) {
@@ -230,6 +225,98 @@ function normalizeMarkdownCanonicalEntries(
   return Array.from(byPath.values()).sort((left, right) =>
     left.markdownPath.localeCompare(right.markdownPath)
   );
+}
+
+/**
+ * Cloudflare Pages serves only the last rule block of a path. Where the site has its own
+ * block for the Content-Signal path, the managed lines go into that block, and a managed
+ * block of their own would drop the site's headers there.
+ */
+function patchContentSignalHeaders(
+  existing: string | null,
+  config: ContentSignalHeadersConfig & { path: string }
+): string {
+  const standalone = (headers: string | null) =>
+    patchManagedHeadersBlock(headers, {
+      markerStart: CONTENT_SIGNAL_MARKER_START,
+      markerEnd: CONTENT_SIGNAL_MARKER_END,
+      block: generateContentSignalHeaders(config),
+      matches: (text) => hasMatchingContentSignalHeaders(text, config),
+    });
+
+  if (!existing) {
+    return standalone(existing);
+  }
+
+  // The site's lines are those outside the managed ones, in either form.
+  const siteLines = existing.split('\n');
+  const start = siteLines.findIndex((line) => line.trim() === CONTENT_SIGNAL_MARKER_START);
+  const end = siteLines.findIndex(
+    (line, index) => index > start && line.trim() === CONTENT_SIGNAL_MARKER_END
+  );
+  let managedInBlock = false;
+
+  if (start !== -1 && end !== -1) {
+    managedInBlock = /^[ \t]/.test(siteLines[start]);
+    siteLines.splice(start, end - start + 1);
+
+    // A managed block of its own was written with one empty line around it.
+    if (!managedInBlock) {
+      if (start > 0 && !siteLines[start - 1].trim()) {
+        siteLines.splice(start - 1, 1);
+      } else if (start < siteLines.length && !siteLines[start].trim()) {
+        siteLines.splice(start, 1);
+      }
+    }
+  }
+
+  let currentPath: string | null = null;
+  let insertAfter = -1;
+  let hasOwnSignal = false;
+  let inMarkdownCanonicals = false;
+
+  siteLines.forEach((line, index) => {
+    const trimmed = line.trim();
+
+    // The managed Markdown block is rewritten as a whole: its rules are not the site's.
+    if (
+      trimmed === MARKDOWN_CANONICAL_MARKER_START ||
+      trimmed === MARKDOWN_CANONICAL_MARKER_END
+    ) {
+      inMarkdownCanonicals = trimmed === MARKDOWN_CANONICAL_MARKER_START;
+      currentPath = null;
+      return;
+    }
+    if (inMarkdownCanonicals) return;
+
+    if (!trimmed) {
+      currentPath = null;
+    } else if (!/^[ \t]/.test(line)) {
+      currentPath = trimmed;
+      if (trimmed === config.path) insertAfter = index;
+    } else if (currentPath === config.path) {
+      if (/^Content-Signal:/i.test(trimmed)) hasOwnSignal = true;
+      if (!trimmed.startsWith('#')) insertAfter = index;
+    }
+  });
+
+  if (insertAfter === -1) {
+    return standalone(managedInBlock ? siteLines.join('\n') : existing);
+  }
+
+  // A second Content-Signal line in one block would be joined to the site's own value.
+  if (!hasOwnSignal) {
+    const indent = /^[ \t]+/.exec(siteLines[insertAfter])?.[0] ?? '  ';
+    siteLines.splice(
+      insertAfter + 1,
+      0,
+      `${indent}${CONTENT_SIGNAL_MARKER_START}`,
+      `${indent}Content-Signal: ${generateContentSignalHeaderValue(config)}`,
+      `${indent}${CONTENT_SIGNAL_MARKER_END}`
+    );
+  }
+
+  return ensureTrailingNewline(siteLines.join('\n'));
 }
 
 function patchManagedHeadersBlock(
