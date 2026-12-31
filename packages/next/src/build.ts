@@ -131,7 +131,7 @@ export async function processNextBuildOutput(
         validationResults.push(mirrorOwnerWarning(htmlFile.file, owner.file));
         continue;
       }
-      const markdownPath = markdownHrefForPagePath(htmlFile.pagePath, basePath);
+      const markdownPath = markdownHrefForPagePath(escapePercent(htmlFile.pagePath), basePath);
       const issue = mirrorPathIssue(htmlFile.file, markdownPath);
       if (issue) {
         validationResults.push(mirrorPathWarning(issue, htmlFile.file, markdownPath));
@@ -173,20 +173,22 @@ export async function processNextBuildOutput(
       nextHtml = injectHeadContent(nextHtml, generateLlmsTxtDiscoveryLink(basePath));
     }
 
-    const publicMarkdownPath = markdownHrefForPagePath(htmlFile.pagePath, basePath);
+    const publicMarkdownPath = markdownHrefForPagePath(escapePercent(htmlFile.pagePath), basePath);
     if (
       mirrorPages.has(htmlFile) &&
       !hasMarkdownAlternateLink(nextHtml, publicMarkdownPath)
     ) {
       nextHtml = injectHeadContent(
         nextHtml,
-        generateMarkdownAlternateLink(htmlFile.pagePath, basePath)
+        generateMarkdownAlternateLink(escapePercent(htmlFile.pagePath), basePath)
       );
     }
 
     if (mirrorPages.has(htmlFile) && !config.validation?.disabled) {
       validationResults.push(
-        ...validateMarkdownAlternateLink(nextHtml, htmlFile.pagePath, basePath)
+        ...validateMarkdownAlternateLink(nextHtml, escapePercent(htmlFile.pagePath), basePath).map(
+          (result) => ({ ...result, path: htmlFile.pagePath })
+        )
       );
     }
 
@@ -260,7 +262,7 @@ export async function processNextBuildOutput(
         availableMarkdownUrls.add(markdownAbsoluteUrl);
         if (!pagesWithoutHeaderRule.has(htmlFile)) {
           markdownCanonicalEntries.push({
-            markdownPath: markdownHrefForPagePath(htmlFile.pagePath, basePath),
+            markdownPath: markdownHrefForPagePath(escapePercent(htmlFile.pagePath), basePath),
             canonicalUrl,
           });
         }
@@ -286,7 +288,7 @@ export async function processNextBuildOutput(
       availableMarkdownUrls.add(markdownAbsoluteUrl);
       if (!pagesWithoutHeaderRule.has(htmlFile)) {
         markdownCanonicalEntries.push({
-          markdownPath: markdownHrefForPagePath(htmlFile.pagePath, basePath),
+          markdownPath: markdownHrefForPagePath(escapePercent(htmlFile.pagePath), basePath),
           canonicalUrl,
         });
       }
@@ -713,6 +715,11 @@ function pagePathsFromOutputFile(
     pagePath,
     publicPagePath: buildPublicPagePath(pagePath, basePath),
   };
+}
+
+/** A `%` in a file name is a character of the name, so its URL has `%25`. For disk paths only, never for a URL. */
+function escapePercent(path: string): string {
+  return path.replaceAll('%', '%25');
 }
 
 function buildCanonicalUrl(siteUrl: string, pagePath: string): string {

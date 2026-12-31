@@ -324,6 +324,25 @@ describe('agentmarkup plugin', () => {
     expect(result).toContain('href="/docs/guide.md"');
   });
 
+  it.each([
+    ['a build passes a file name', '/100%-off.html', undefined],
+    ['the dev server passes an encoded URL', '/100%25-off.html', {}],
+  ])('escapes a literal percent sign in the alternate link once: %s', async (_, path, server) => {
+    const plugin = agentmarkup({
+      site: 'https://example.com',
+      name: 'Example',
+      markdownPages: { enabled: true },
+    });
+
+    const result = await getTransformHandler(plugin)(HTML, {
+      path,
+      filename: '/virtual/build/100%-off.html',
+      server,
+    } as IndexHtmlTransformContext);
+
+    expect(result).toContain('href="/100%25-off.md"');
+  });
+
   it.each([false, true])('writes one combined _headers file (already in bundle: %s)', (existing) => {
     const plugin = agentmarkup({
       site: 'https://example.com/docs/',

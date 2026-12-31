@@ -238,6 +238,60 @@ describe('agentmarkup integration', () => {
     expect(consoleSpy.mock.calls.flat().join('\n')).toContain('has the same URL as /docs.html');
   });
 
+  it.each([
+    ['100%-off.html', '100%-off.md', '/100%25-off.md', 'https://example.com'],
+    ['a%b/index.html', 'a%b.md', '/a%25b.md', 'https://example.com'],
+    ['100%-off.html', '100%-off.md', '/my%20shop/100%25-off.md', 'https://example.com/my%20shop'],
+  ])('a literal percent sign in a file name is escaped in the alternate link and the _headers rule: %s, %s -> %s', async (file, mirror, url, site) => {
+    const root = await createFixture({
+      [file]: '<html><head><title>T</title></head><body><main><p>Sale text.</p></main></body></html>',
+    });
+    const consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    await buildFixture(root, { site, name: 'Example', markdownPages: { enabled: true } }, [file]);
+
+    const html = await readDistFile(root, file);
+    expect(html.match(/type="text\/markdown" href="[^"]*"/g)).toEqual([`type="text/markdown" href="${url}"`]);
+    const headers = await readDistFile(root, '_headers');
+    expect(headers.split('\n').filter((line) => /^[^#\s]/.test(line))).toEqual([url]);
+    expect(await readDistFile(root, mirror)).toContain('Sale text.');
+    expect(consoleSpy.mock.calls.flat().join('\n')).not.toContain('alternate link');
+  });
+
+  it('a page with a literal percent sign in its name loses its link when another page keeps its URL', async () => {
+    const root = await createFixture({
+      '100%-off.html': '<main><p>Sale text.</p></main>',
+      '100%-off/index.html': '<main><p>Index text.</p></main>',
+    });
+    const consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    await buildFixture(
+      root,
+      { site: 'https://example.com', name: 'Example', markdownPages: { enabled: true } },
+      ['100%-off.html', '100%-off/index.html']
+    );
+    expect(await readDistFile(root, '100%-off.html')).toContain('href="/100%25-off.md"');
+    expect(await readDistFile(root, '100%-off/index.html')).toBe('<main><p>Index text.</p></main>');
+    expect(consoleSpy.mock.calls.flat().join('\n')).toContain('has the same URL as /100%-off.html');
+  });
+
+  it('reports a missing alternate link under the page path of the file, not its URL spelling', async () => {
+    const root = await createFixture({ 'index.html': '<main><p>Home text.</p></main>' });
+    const consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    await buildFixture(
+      root,
+      { site: 'https://example.com', name: 'Example', markdownPages: { enabled: true } },
+      ['index.html'],
+      [{
+        name: 'user-pages',
+        generateBundle() {
+          this.emitFile({ type: 'asset', fileName: '100%-off.html', source: '<main><p>Sale text.</p></main>' });
+        },
+      }]
+    );
+    const report = consoleSpy.mock.calls.flat().join('\n');
+    expect(report).toMatch(/\/100%-off\b.*missing a markdown alternate link|missing a markdown alternate link.*\/100%-off\b/);
+    expect(report).not.toContain('%25');
+  });
+
   it('CORE-HEADERS-PATH: a page file name with a line break does not stop the build', async () => {
     const root = await createFixture({ 'index.html': '<main><p>Home text.</p></main>' });
     const consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});

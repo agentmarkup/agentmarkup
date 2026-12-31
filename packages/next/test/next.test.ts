@@ -735,6 +735,52 @@ describe('@agentmarkup/next', () => {
     expect(consoleSpy.mock.calls.flat().join('\n')).toContain('cannot be addressed as written');
   });
 
+  it.each([
+    ['100%-off.html', '100%-off.md', '/100%25-off.md', '', 'the output folder'],
+    ['a%b/index.html', 'a%b.md', '/a%25b.md', '', 'the output folder'],
+    ['100%-off.html', '100%-off.md', '/my%20shop/100%25-off.md', '/my%20shop', 'the output folder'],
+    ['100%-off.html', '100%-off.md', '/my%20shop/100%25-off.md', '/my%20shop', 'output metadata'],
+  ])('escapes a literal percent sign of a file name in the alternate link and the _headers rule: %s, mirror %s -> %s (base path "%s", found through %s)', async (file, mirror, url, basePath, source) => {
+    const root = await createFixture({
+      [`out/${file}`]:
+        '<html><head><title>Sale</title></head><body><main><h1>Sale</h1><p>Body copy substantial enough for a useful markdown mirror.</p></main></body></html>',
+    });
+    const consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const run = async () => {
+      await processNextBuildOutput(
+        { site: `https://example.com${basePath}`, name: 'Example', markdownPages: { enabled: true } },
+        {
+          projectDir: root,
+          nextConfig: { output: 'export', basePath },
+          ...(source === 'output metadata' && {
+            outputs: {
+              staticFiles: [
+                { filePath: join(root, 'out', file), pathname: `${basePath}/${file.replace('.html', '')}` },
+              ],
+            },
+          }),
+        }
+      );
+      return [
+        await readFile(join(root, 'out', file), 'utf8'),
+        await readFile(join(root, 'out/_headers'), 'utf8'),
+      ];
+    };
+
+    const first = await run();
+    expect(first[0].match(/type="text\/markdown" href="[^"]*"/g)).toEqual([
+      `type="text/markdown" href="${url}"`,
+    ]);
+    expect(first[1].split('\n').filter((line) => line.startsWith('/'))).toEqual([url]);
+    expect(await readFile(join(root, 'out', mirror), 'utf8')).toContain('# Sale');
+
+    expect(await run()).toEqual(first);
+    expect(await readdir(join(root, 'out'))).toEqual(
+      expect.not.arrayContaining([expect.stringContaining('%25')])
+    );
+    expect(consoleSpy.mock.calls.flat().join('\n')).not.toContain('alternate link');
+  });
+
   it.each(['the output folder', 'output metadata'])('leaves a site verification file as it is and counts no page for it (found through %s)', async (source) => {
     // The whole content of the file a search engine asks for to verify a site.
     const name = 'google1234567890abcdef.html';

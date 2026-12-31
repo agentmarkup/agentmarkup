@@ -162,7 +162,7 @@ export function agentmarkup(config: AgentMarkupConfig): Plugin {
         ) {
           nextHtml = injectHeadContent(
             nextHtml,
-            generateMarkdownAlternateLink(pagePath, basePath)
+            generateMarkdownAlternateLink(ctx.server ? pagePath : escapePercent(pagePath), basePath)
           );
           linkedFiles.add(ctx.path.replace(/^\//, ''));
         }
@@ -441,7 +441,7 @@ export function agentmarkup(config: AgentMarkupConfig): Plugin {
 
           const dropAlternateLink = () => {
             if (linkedFiles.has(htmlFileName)) {
-              const link = generateMarkdownAlternateLink(pagePath, basePath);
+              const link = generateMarkdownAlternateLink(escapePercent(pagePath), basePath);
               // Written as `link\n` before `</head>` or `<body`, and as `\nlink` at the end of a page with neither.
               const injected = [`${link}\n`, `\n${link}`, link].find((text) => html.includes(text));
               if (injected) asset.source = html.replace(injected, '');
@@ -455,7 +455,7 @@ export function agentmarkup(config: AgentMarkupConfig): Plugin {
           }
 
           const markdownFileName = markdownFileNameFromHtmlFile(htmlFileName);
-          const markdownPath = `${basePath}/${markdownFileName}`;
+          const markdownPath = `${basePath}/${escapePercent(markdownFileName)}`;
           const pathIssue = mirrorPathIssue(htmlFileName, markdownPath);
           if (pathIssue === 'unaddressable') {
             validationResults.push(mirrorPathWarning(pathIssue, htmlFileName, markdownPath));
@@ -702,6 +702,11 @@ function resolveOutputPagePath(fileName: string): string {
   return normalizePagePath(fileName === 'index.html' ? '/' : `/${fileName}`);
 }
 
+/** A `%` in a file name is a character of the name, so its URL has `%25`. For disk paths only, never for a URL. */
+function escapePercent(path: string): string {
+  return path.replaceAll('%', '%25');
+}
+
 /** Files of one kind (.html or .md) that share a page URL with another, see `findMirrorOwners`. */
 function findPageOwners(
   siteUrl: string,
@@ -831,7 +836,12 @@ async function processFinalOutput(
         !isPageTooLong(html) &&
         !isMarkdownPageExcluded(pagePath, config.markdownPages?.exclude)
       ) {
-        results.push(...validateMarkdownAlternateLink(html, pagePath, basePath));
+        // Expects the escaped link, and reports it under the page path every other finding uses.
+        results.push(
+          ...validateMarkdownAlternateLink(html, escapePercent(pagePath), basePath).map(
+            (result) => ({ ...result, path: pagePath })
+          )
+        );
       }
       continue;
     }
