@@ -195,9 +195,9 @@ const robotsIssues = validateRobotsTxt(robots, {
   ✓ llms-full.txt generated (6 inlined entries)
   ✓ JSON-LD injected into 1 page
   ✓ Markdown pages generated (6 files)
-  ✓ _headers generated with markdown canonicals (6 files)
+  ✓ _headers updated with markdown canonicals (6 files)
   ✓ robots.txt patched (5 AI crawlers configured)
-  ✓ _headers generated with Content-Signal
+  ✓ _headers updated with Content-Signal
 
   No issues found
 ```

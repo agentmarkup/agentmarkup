@@ -1,5 +1,5 @@
 import type { ScoreReport, ScoredCheck } from '@agentmarkup/core/score';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { audit, type AuditReport } from '../src/audit.js';
 import { run } from '../src/cli.js';
 import type { safeFetch } from '../src/net.js';
@@ -225,3 +225,21 @@ const EXPECTED_CLEAN = [
   '    \x1b[2mcatalog 1.1.0, formula 1.0.0, methodology: https://agentmarkup.dev/score/\x1b[0m',
   '',
 ].join('\n');
+
+describe('NO_COLOR', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it.each([
+    ['1', false],
+    ['', true],
+  ])('NO_COLOR=%j: colour codes present is %s', async (value, coloured) => {
+    vi.stubEnv('NO_COLOR', value);
+    vi.resetModules();
+    const fresh = await import('../src/report.js');
+    const text = fresh.renderScoreLines(complete).join('\n');
+    expect(text.includes(ESC)).toBe(coloured);
+    expect(withoutOwnCodes(text)).toContain('Agent-readiness score: 83/100');
+  });
+});

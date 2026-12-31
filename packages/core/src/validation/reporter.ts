@@ -1,12 +1,14 @@
 import { sanitizeForTerminal } from '../terminal.js';
 import type { ValidationResult } from '../types.js';
 
-const RESET = '\x1b[0m';
-const GREEN = '\x1b[32m';
-const YELLOW = '\x1b[33m';
-const RED = '\x1b[31m';
-const BOLD = '\x1b[1m';
-const DIM = '\x1b[2m';
+// https://no-color.org. This module also ships in the browser-safe entry, where process may not exist.
+const NO_COLOR = typeof process !== 'undefined' && Boolean(process.env?.NO_COLOR);
+const RESET = NO_COLOR ? '' : '\x1b[0m';
+const GREEN = NO_COLOR ? '' : '\x1b[32m';
+const YELLOW = NO_COLOR ? '' : '\x1b[33m';
+const RED = NO_COLOR ? '' : '\x1b[31m';
+const BOLD = NO_COLOR ? '' : '\x1b[1m';
+const DIM = NO_COLOR ? '' : '\x1b[2m';
 
 function countLabel(count: number, singular: string, plural = singular + 's'): string {
   return `${count} ${count === 1 ? singular : plural}`;
@@ -99,7 +101,7 @@ export function printReport(opts: {
   }
 
   if (contentSignalHeadersStatus === 'generated') {
-    console.log(`  ${GREEN}✓${RESET} _headers generated with Content-Signal`);
+    console.log(`  ${GREEN}✓${RESET} _headers updated with Content-Signal`);
   } else if (contentSignalHeadersStatus === 'preserved') {
     console.log(`  ${GREEN}✓${RESET} _headers preserved (Content-Signal already configured)`);
   }
@@ -109,7 +111,7 @@ export function printReport(opts: {
     markdownCanonicalHeadersCount > 0
   ) {
     console.log(
-      `  ${GREEN}✓${RESET} _headers generated with markdown canonicals (${countLabel(markdownCanonicalHeadersCount, 'file')})`
+      `  ${GREEN}✓${RESET} _headers updated with markdown canonicals (${countLabel(markdownCanonicalHeadersCount, 'file')})`
     );
   } else if (markdownCanonicalHeadersStatus === 'preserved') {
     console.log(

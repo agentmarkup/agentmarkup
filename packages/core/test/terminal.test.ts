@@ -9,6 +9,7 @@ const OWN_COLOURS = /\x1b\[(?:0|1|2|31|32|33)m/g;
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
 });
 
 describe('CORE-CTRL: control characters at the print boundary', () => {
@@ -85,5 +86,35 @@ describe('CORE-CTRL: control characters at the print boundary', () => {
     expect(url).not.toMatch(CONTROLS);
     const signal = messageOf(() => patchHeadersFile(null, { path: '/\x1b[2K*' }));
     expect(signal).toContain('"/\\x1b[2K*"');
+  });
+});
+
+describe('printReport output', () => {
+  const report = {
+    llmsTxtEntries: 0,
+    llmsTxtSections: 0,
+    jsonLdPages: 0,
+    crawlersConfigured: 0,
+    contentSignalHeadersStatus: 'generated' as const,
+    markdownCanonicalHeadersCount: 2,
+    validationResults: [{ severity: 'error' as const, message: 'broken', path: '/a' }],
+  };
+
+  it.each([
+    ['1', false],
+    ['', true],
+  ])('NO_COLOR=%j: colour codes present is %s', async (value, coloured) => {
+    vi.stubEnv('NO_COLOR', value);
+    vi.resetModules();
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const fresh = await import('../src/validation/reporter.js');
+    fresh.printReport(report);
+
+    const output = log.mock.calls.map(([line]) => String(line)).join('\n');
+    expect(output.includes('\x1b')).toBe(coloured);
+    const plain = output.replace(OWN_COLOURS, '');
+    expect(plain).toContain('✓ _headers updated with Content-Signal');
+    expect(plain).toContain('✓ _headers updated with markdown canonicals (2 files)');
+    expect(plain).toContain('✗ /a: broken');
   });
 });

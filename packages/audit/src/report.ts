@@ -3,12 +3,14 @@ import type { AuditReport } from './audit.js';
 import { hostRefusalReason } from './collect.js';
 import type { AuditLevel } from './findings.js';
 
-const RESET = '\x1b[0m';
-const GREEN = '\x1b[32m';
-const YELLOW = '\x1b[33m';
-const RED = '\x1b[31m';
-const BOLD = '\x1b[1m';
-const DIM = '\x1b[2m';
+// https://no-color.org: present and not empty means no colour.
+const NO_COLOR = Boolean(process.env.NO_COLOR);
+const RESET = NO_COLOR ? '' : '\x1b[0m';
+const GREEN = NO_COLOR ? '' : '\x1b[32m';
+const YELLOW = NO_COLOR ? '' : '\x1b[33m';
+const RED = NO_COLOR ? '' : '\x1b[31m';
+const BOLD = NO_COLOR ? '' : '\x1b[1m';
+const DIM = NO_COLOR ? '' : '\x1b[2m';
 
 const GLYPH: Record<AuditLevel, string> = {
   pass: `${GREEN}✓${RESET}`,
