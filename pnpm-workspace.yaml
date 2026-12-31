@@ -12,6 +12,7 @@ overrides:
   'svgo@4.1.0>css-what': '8.1.0'
   'eslint@10.17.0>minimatch': '11.0.28'
   '@typescript-eslint/typescript-estree@8.77.0>minimatch': '11.0.28'
+  'miniflare@5.20261217.1>ws': '8.23.4'
 allowBuilds:
   esbuild: true
   sharp: false
