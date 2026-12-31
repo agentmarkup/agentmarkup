@@ -110,7 +110,7 @@ export default withAgentmarkup(
 - Warns when markdown alternate links or `llms.txt` mirror coverage drift out of sync
 - Re-exports `@agentmarkup/core` helpers for custom pipeline steps or dynamic-route integration
 
-The build preserves curated `llms.txt` files and matching crawler rules by default. Set `llmsTxt.replaceExisting` to regenerate the manifest. The adapter skips schema types already present on a page. Setting `jsonLd.replaceExistingTypes` injects the configured schemas alongside the existing scripts, which can create duplicates.
+By default the build keeps an existing `llms.txt`, `llms-full.txt`, Markdown mirror or Agent Card, as well as matching crawler rules; set `llmsTxt.replaceExisting`, `llmsFullTxt.replaceExisting`, `markdownPages.replaceExisting` or `agentCard.replaceExisting` to regenerate the corresponding file. Static export keeps the copies you have in `public/`, while server mode writes these files into `public/`, so a later build also keeps what an earlier one generated: to refresh `llms-full.txt` after a page edit there, set both `markdownPages.replaceExisting` and `llmsFullTxt.replaceExisting`. The adapter skips schema types already present on a page, and setting `jsonLd.replaceExistingTypes` injects the configured schemas alongside the existing scripts, which can create duplicates.
 
 Important: `@agentmarkup/next` is a final-output adapter. It works best where Next emits build-time HTML that can be patched or post-processed. If a route is fully dynamic SSR and Next does not emit an HTML file for it during build, use the re-exported `@agentmarkup/core` helpers directly inside your layout or page code for that route.
 
