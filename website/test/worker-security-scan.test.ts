@@ -1,4 +1,6 @@
 // @vitest-environment node
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { apiRequest, installSite, loadWorker, nextClientIp, storingD1 } from './helpers/worker-harness'
 
@@ -70,6 +72,12 @@ describe('WRK-ERRTEXT: the security scan never returns internal error text', () 
   })
 })
 
+it('the checker user-agent carries the @agentmarkup/audit version', () => {
+  const read = (path: string) => readFileSync(fileURLToPath(new URL(path, import.meta.url)), 'utf8')
+  const { version } = JSON.parse(read('../../packages/audit/package.json')) as { version: string }
+  expect(read('../public/_worker.js')).toContain(`'agentmarkup-checker/${version} (+https://agentmarkup.dev)'`)
+})
+
 describe('TEST-01: a successful security scan', () => {
   afterEach(() => {
     vi.unstubAllGlobals()
@@ -90,7 +98,7 @@ describe('TEST-01: a successful security scan', () => {
     protection: { remainingChecks: number }
   }
 
-  const USER_AGENT = 'agentmarkup-checker/0.3.2 (+https://agentmarkup.dev)'
+  const USER_AGENT = 'agentmarkup-checker/0.4.0 (+https://agentmarkup.dev)'
   const DNS_ANSWERS: Record<string, { type: number; data: string }[]> = {
     // The CNAME is not a TXT record and must not be reported as one.
     'TXT example.com': [
