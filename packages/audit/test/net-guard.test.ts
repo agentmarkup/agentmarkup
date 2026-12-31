@@ -289,6 +289,14 @@ describe('SEC-02 collector', () => {
     expect(result).toMatchObject({ error: 'Checker time budget exhausted.', skipped: true });
   });
 
+  it('SEC-02 the same when the timer fires before the clock shows the deadline as passed', async () => {
+    // A clock that stands still: the run deadline never reads as passed, as when a timer fires a millisecond early.
+    const result = await fetchResource('https://pub.example/', {
+      minGapMs: 0, perFetchMs: 500, deadlineMs: 50, now: () => 1_000, resolveHost: () => new Promise(() => {}),
+    });
+    expect(result).toMatchObject({ error: 'Checker time budget exhausted.', skipped: true });
+  });
+
   it('SEC-02 collectSiteEvidence and discoverAgencyClients pass resolveHost down', async () => {
     const fetchImpl = vi.fn(async () => new Response('SECRET'));
     const options = { fetchImpl, minGapMs: 0, resolveHost: resolver(() => LOOPBACK) };

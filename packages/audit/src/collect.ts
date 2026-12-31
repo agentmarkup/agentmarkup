@@ -507,6 +507,9 @@ export async function fetchResource(
     if (left.invocation <= 0) throw new Error('Request timed out.');
     return left;
   };
+  // Whether the wait now running ends at the run deadline rather than at this resource's own
+  // limit. A timer can fire a millisecond before the clock shows the deadline as passed.
+  let cutByRun = false;
 
   try {
     let currentUrl = targetUrl;
@@ -535,6 +538,7 @@ export async function fetchResource(
       }
       const beforeLookup = assertTime();
       trace.checkingHost = true;
+      cutByRun = beforeLookup.global <= beforeLookup.invocation;
       await assertPublicTarget(
         parsed,
         resolved.resolveHost,
@@ -552,6 +556,7 @@ export async function fetchResource(
       trace.started = true;
 
       const controller = new AbortController();
+      cutByRun = left.global <= left.invocation;
       const timer = setTimeout(
         () => controller.abort(),
         timerDelay(Math.min(left.invocation, left.global))
@@ -678,7 +683,7 @@ export async function fetchResource(
     );
   } catch (error) {
     const mapped = mapFetchError(error);
-    const starved = mapped === 'Request timed out.' && remaining().global <= 0;
+    const starved = mapped === 'Request timed out.' && (cutByRun || remaining().global <= 0);
     return finalize(
       {
         requestedUrl: targetUrl,
