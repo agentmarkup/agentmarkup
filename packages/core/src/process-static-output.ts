@@ -347,7 +347,7 @@ async function runGenerate(
     let nextHtml = html;
     const schemas = collectSchemasForPage(config, pagePath);
     const markdownFileName = markdownFileNameFromHtmlFile(relativeHtmlPath);
-    const markdownPath = `${basePath}/${markdownFileName}`;
+    const markdownPath = `${basePath}/${escapePercent(markdownFileName)}`;
     const wantsMirror =
       markdownEnabled && !isMarkdownPageExcluded(pagePath, config.markdownPages?.exclude);
     const pathIssue = wantsMirror ? mirrorPathIssue(relativeHtmlPath, markdownPath) : null;
@@ -385,12 +385,12 @@ async function runGenerate(
       if (!hasMarkdownAlternateLink(nextHtml)) {
         nextHtml = injectHeadContent(
           nextHtml,
-          generateMarkdownAlternateLink(pagePath, basePath)
+          generateMarkdownAlternateLink(escapePercent(pagePath), basePath)
         );
       }
       if (!config.validation?.disabled) {
         validationResults.push(
-          ...validateMarkdownAlternateLink(nextHtml, pagePath, basePath)
+          ...checkMarkdownAlternateLink(nextHtml, pagePath, basePath)
         );
       }
     }
@@ -695,7 +695,7 @@ async function runCheck(
       !isMarkdownPageExcluded(pagePath, config.markdownPages?.exclude)
     ) {
       const markdownFileName = markdownFileNameFromHtmlFile(relativeHtmlPath);
-      const markdownPath = `${basePath}/${markdownFileName}`;
+      const markdownPath = `${basePath}/${escapePercent(markdownFileName)}`;
       const owner = mirrorOwners.get(relativeHtmlPath);
       if (owner) {
         validationResults.push(mirrorOwnerWarning(relativeHtmlPath, owner));
@@ -719,7 +719,7 @@ async function runCheck(
         validationResults.push(mirrorPathWarning(pathIssue, relativeHtmlPath, markdownPath));
       }
 
-      validationResults.push(...validateMarkdownAlternateLink(html, pagePath, basePath));
+      validationResults.push(...checkMarkdownAlternateLink(html, pagePath, basePath));
       if (existingMarkdown !== null) {
         validationResults.push(...validateMarkdownContent(existingMarkdown, pagePath));
         availableMarkdownUrls.add(buildAbsoluteMarkdownUrl(config.site, pagePath));
@@ -907,6 +907,22 @@ function isFrameworkFallback(
     /\sid=["']__NUXT_DATA__["']/.test(html) &&
     /\sdata-ssr=["']false["']/.test(html);
   return (next || nuxt) && !config?.pages?.some((page) => matchesPage(`/${file}`, page.path));
+}
+
+/** A `%` in a file name is a character of the name, so its URL has `%25`. For disk paths only, never for a URL. */
+function escapePercent(path: string): string {
+  return path.replaceAll('%', '%25');
+}
+
+/** Expects the escaped link, and reports it under the page path every other finding uses. */
+function checkMarkdownAlternateLink(
+  html: string,
+  pagePath: string,
+  basePath: string
+): ValidationResult[] {
+  return validateMarkdownAlternateLink(html, escapePercent(pagePath), basePath).map(
+    (result) => ({ ...result, path: pagePath })
+  );
 }
 
 function buildCanonicalUrl(siteUrl: string, pagePath: string): string {

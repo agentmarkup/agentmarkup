@@ -420,13 +420,49 @@ describe('processStaticOutput', () => {
     const full = await readFile(join(root, 'llms-full.txt'), 'utf8');
     expect(full).toContain('Real text.');
     expect(full).not.toContain('Mallory');
-    expect(rulePaths(await readFile(join(root, '_headers'), 'utf8'))).toEqual([`/${mirror}`]);
+    expect(rulePaths(await readFile(join(root, '_headers'), 'utf8'))).toEqual([`/${mirror.replaceAll('%', '%25')}`]);
     expect(await readFile(join(root, other), 'utf8')).not.toContain('text/markdown');
     expect(result.validationResults.filter(({ path }) => path === `/${other}`)).toEqual([warning]);
 
     const checked = await processStaticOutput(config, { outDir: root, mode: 'check' });
     expect(checked.validationResults.filter(({ path }) => path === `/${other}`)).toEqual([warning]);
     expect(checked.validationResults.filter(({ message }) => message.includes('is missing'))).toEqual([]);
+  });
+
+  it.each([
+    ['100%-off.html', '/100%25-off.md', 'https://example.com', ''],
+    ['a%b/index.html', '/a%25b.md', 'https://example.com', ''],
+    ['100%-off.html', '/my%20shop/100%25-off.md', 'https://example.com/my%20shop', '/my%20shop'],
+  ])('a literal percent sign in a file name is escaped in the alternate link and the _headers rule: %s -> %s', async (file, url, siteUrl, base) => {
+    const root = await site({ [file]: `<head></head>${page('Sale text.')}` });
+    const config = { ...mirrors, site: siteUrl };
+    const mismatch = expect.objectContaining({ message: expect.stringContaining('alternate link') });
+    const read = async () => [
+      await readFile(join(root, file), 'utf8'),
+      await readFile(join(root, '_headers'), 'utf8'),
+    ];
+
+    const first = await processStaticOutput(config, { outDir: root, mode: 'generate' });
+    const [html, headers] = await read();
+    expect(html.match(/type="text\/markdown" href="[^"]*"/g)).toEqual([`type="text/markdown" href="${url}"`]);
+    expect(rulePaths(headers)).toEqual([url]);
+    expect(existsSync(join(root, decodeURIComponent(url.slice(base.length))))).toBe(true);
+    expect(first.validationResults).not.toContainEqual(mismatch);
+
+    await processStaticOutput(config, { outDir: root, mode: 'generate' });
+    expect(await read()).toEqual([html, headers]);
+    const checked = await processStaticOutput(config, { outDir: root, mode: 'check' });
+    expect(checked.validationResults).not.toContainEqual(mismatch);
+  });
+
+  it('reports a missing alternate link under the page path of the file, not its URL spelling', async () => {
+    const root = await site({ '100%-off.html': page('Sale text.'), '100%-off.md': '# Sale\n' });
+    const checked = await processStaticOutput(mirrors, { outDir: root, mode: 'check' });
+    expect(checked.validationResults).toContainEqual({
+      severity: 'warning',
+      message: 'Page is missing a markdown alternate link in the head',
+      path: '/100%-off',
+    });
   });
 
   it('CORE-DUPURL: a framework fallback page takes no URL, an excluded page keeps its own', async () => {
@@ -472,7 +508,7 @@ describe('processStaticOutput', () => {
     });
     await processStaticOutput(mirrors, { outDir: root, mode: 'generate' });
     expect(rulePaths(await readFile(join(root, '_headers'), 'utf8')).sort()).toEqual([
-      '/100%.md', '/a b.md', '/caf\u00e9.md',
+      '/100%25.md', '/a b.md', '/caf\u00e9.md',
     ]);
   });
 });
