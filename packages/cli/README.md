@@ -100,7 +100,7 @@ Codex reads `AGENTS.md`. Recent versions of Claude Code read it only when the pr
 `agentmarkup mcp` starts a local MCP server that gives a coding agent the check and two generators as tools it can call. It talks over stdin and stdout, so it works only for agents that run on the same machine as your files, such as Claude Code, Codex or Cursor. There is no hosted or remote version.
 
 ```bash
-npx -y @agentmarkup/cli@0.10.1 mcp
+npx -y @agentmarkup/cli@0.10.2 mcp
 ```
 
 You do not normally run this yourself: the agent's client starts it from the setup below. Started by hand in a terminal, it prints one line on stderr that says what it is, then waits for protocol messages on stdin. It exits with code `0` when stdin closes, and Ctrl+C stops it.
@@ -133,7 +133,7 @@ The two generators return text and read no files. Saving that text is up to the 
 
 ### Setup
 
-Each snippet names an exact CLI version. `npx` runs that version from the project if the project already has it installed, and otherwise downloads it from the npm registry your npm is set up for. To run a copy that does not depend on the project folder, install it once with `npm install -g @agentmarkup/cli@0.10.1` and use the command `agentmarkup` with the argument `mcp` in place of `npx` and its arguments. `check_site_files` needs Node.js 20.6 or later.
+Each snippet names an exact CLI version. `npx` runs that version from the project if the project already has it installed, and otherwise downloads it from the npm registry your npm is set up for. To run a copy that does not depend on the project folder, install it once with `npm install -g @agentmarkup/cli@0.10.2` and use the command `agentmarkup` with the argument `mcp` in place of `npx` and its arguments. `check_site_files` needs Node.js 20.6 or later.
 
 **Claude Code.** For one project, put this in `.mcp.json` at the project root:
 
@@ -142,7 +142,7 @@ Each snippet names an exact CLI version. `npx` runs that version from the projec
   "mcpServers": {
     "agentmarkup": {
       "command": "npx",
-      "args": ["-y", "@agentmarkup/cli@0.10.1", "mcp"]
+      "args": ["-y", "@agentmarkup/cli@0.10.2", "mcp"]
     }
   }
 }
@@ -151,7 +151,7 @@ Each snippet names an exact CLI version. `npx` runs that version from the projec
 Or let Claude Code write that file:
 
 ```bash
-claude mcp add --scope project agentmarkup -- npx -y @agentmarkup/cli@0.10.1 mcp
+claude mcp add --scope project agentmarkup -- npx -y @agentmarkup/cli@0.10.2 mcp
 ```
 
 Without `--scope project`, the server is added for you alone in the current project and no file in the project changes. The [agentmarkup plugin for Claude Code](https://github.com/agentmarkup/agentmarkup/tree/main/plugins/agentmarkup) bundles the same server, so with the plugin installed you can skip this step.
@@ -159,7 +159,7 @@ Without `--scope project`, the server is added for you alone in the current proj
 **Codex.**
 
 ```bash
-codex mcp add agentmarkup -- npx -y @agentmarkup/cli@0.10.1 mcp
+codex mcp add agentmarkup -- npx -y @agentmarkup/cli@0.10.2 mcp
 ```
 
 This adds the server to `config.toml` in your Codex home folder:
@@ -167,12 +167,12 @@ This adds the server to `config.toml` in your Codex home folder:
 ```toml
 [mcp_servers.agentmarkup]
 command = "npx"
-args = ["-y", "@agentmarkup/cli@0.10.1", "mcp"]
+args = ["-y", "@agentmarkup/cli@0.10.2", "mcp"]
 ```
 
 **Cursor.** Put the same JSON as for Claude Code in `.cursor/mcp.json` in the project.
 
-None of these snippets sets `--root`, so the root is the folder the client starts the server in. If a check of your project is refused as outside the root, add `--root` and the path of the project to the arguments, for example `"args": ["-y", "@agentmarkup/cli@0.10.1", "mcp", "--root", "/path/to/project"]`.
+None of these snippets sets `--root`, so the root is the folder the client starts the server in. If a check of your project is refused as outside the root, add `--root` and the path of the project to the arguments, for example `"args": ["-y", "@agentmarkup/cli@0.10.2", "mcp", "--root", "/path/to/project"]`.
 
 ## Commands
 

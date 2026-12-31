@@ -37,7 +37,7 @@ For a static build, `agentmarkup check ./dist` reads the emitted files without c
 In Claude Code, from version 0.4.0, the plugin also starts a local connector, an MCP server. The package for ChatGPT and Codex does not include the connector. When the plugin is enabled, Claude Code starts it with this command:
 
 ```text
-npx -y @agentmarkup/cli@0.10.1 mcp
+npx -y @agentmarkup/cli@0.10.2 mcp
 ```
 
 `npx` runs that exact version of `@agentmarkup/cli`: the copy installed in the project if there is one, otherwise a download from the npm registry your npm is set up for. The server runs on your machine and talks to Claude Code over stdio. It gives Claude three tools:

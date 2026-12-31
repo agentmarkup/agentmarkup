@@ -106,7 +106,7 @@ const connectorConfig = `{
   "mcpServers": {
     "agentmarkup": {
       "command": "npx",
-      "args": ["-y", "@agentmarkup/cli@0.10.1", "mcp"]
+      "args": ["-y", "@agentmarkup/cli@0.10.2", "mcp"]
     }
   }
 }`

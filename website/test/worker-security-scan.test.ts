@@ -98,7 +98,7 @@ describe('TEST-01: a successful security scan', () => {
     protection: { remainingChecks: number }
   }
 
-  const USER_AGENT = 'agentmarkup-checker/0.4.0 (+https://agentmarkup.dev)'
+  const USER_AGENT = 'agentmarkup-checker/0.4.1 (+https://agentmarkup.dev)'
   const DNS_ANSWERS: Record<string, { type: number; data: string }[]> = {
     // The CNAME is not a TXT record and must not be reported as one.
     'TXT example.com': [
