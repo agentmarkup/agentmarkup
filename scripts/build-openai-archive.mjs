@@ -5,7 +5,7 @@
 //
 // Why this exists rather than zipping the plugin directory directly: the two directories
 // disagree about one field. OpenAI's uploader REQUIRES `interface.shortDescription` in
-// `.claude-plugin/plugin.json` (240 chars max) and blocks the upload without it. Claude's
+// `.claude-plugin/plugin.json` and blocks the upload without it. Claude's
 // `plugin validate --strict` REJECTS the same field: "Unknown field 'interface'. Claude Code
 // ignores it at load time." Harmless at runtime, but it fails a strict validate.
 //
@@ -27,12 +27,13 @@ const pluginDir = join(repoRoot, 'plugins', 'agentmarkup');
 // draft arrives prefilled instead of being retyped into the form. Field names come from the
 // manifest example in developers.openai.com/plugins/build/plugins.md.
 //
-// `shortDescription` has a documented 240-character maximum. `composerIcon` and `logo` must
+// `shortDescription` is the listing's subtitle. The upload accepts 240 characters, but final
+// directory submission accepts 30 (developers.openai.com/plugins/deploy/submission-errors.md,
+// read 2027-01-02), so 30 is the limit here. Same for `displayName`. `composerIcon` and `logo` must
 // both reference SQUARE images, relative to the plugin root.
 const INTERFACE = {
   displayName: 'AgentMarkup',
-  shortDescription:
-    'Generate llms.txt, JSON-LD, markdown mirrors and AI-crawler rules for a JavaScript web repo at build time, then validate the built output. Asks before changing anything.',
+  shortDescription: 'Make sites readable by AI',
   longDescription:
     'agentmarkup generates the machine-readable layer of a website at build time: llms.txt, JSON-LD structured data, markdown mirrors, AI-crawler robots.txt rules and Content-Signal headers, then validates what the build actually produced. ' +
     'It works out which layer owns your final HTML and installs the matching adapter rather than guessing from what is already in package.json: Vite, Astro, Next or Nuxt, plus a framework-agnostic CLI for any other directory of built HTML, and core helpers for custom pipelines and dynamic SSR routes. ' +
@@ -43,6 +44,7 @@ const INTERFACE = {
   category: 'Developer Tools',
   capabilities: ['Read', 'Write'],
   websiteURL: 'https://agentmarkup.dev',
+  supportURL: 'https://agentmarkup.dev/support/',
   privacyPolicyURL: 'https://agentmarkup.dev/privacy/',
   termsOfServiceURL: 'https://agentmarkup.dev/terms/',
   // The portal accepts at most three.
@@ -64,8 +66,14 @@ const ICON_DIR = join(repoRoot, 'assets', 'plugin');
 const outFile = resolve(process.argv[2] ?? join(repoRoot, 'agentmarkup-plugin-openai.zip'));
 
 if (!existsSync(pluginDir)) throw new Error(`Plugin not found at ${pluginDir}`);
-if (INTERFACE.shortDescription.length > 240) {
-  throw new Error(`interface.shortDescription is ${INTERFACE.shortDescription.length} chars; the limit is 240.`);
+if (INTERFACE.shortDescription.length > 30) {
+  throw new Error(`interface.shortDescription is ${INTERFACE.shortDescription.length} chars; final submission accepts at most 30.`);
+}
+if (INTERFACE.displayName.length > 30) {
+  throw new Error(`interface.displayName is ${INTERFACE.displayName.length} chars; final submission accepts at most 30.`);
+}
+for (const prompt of INTERFACE.defaultPrompt) {
+  if (prompt.length > 128) throw new Error(`A default prompt is ${prompt.length} chars; the limit is 128.`);
 }
 const CATEGORIES = ['Productivity', 'Creativity', 'Developer Tools', 'Business & Operations',
   'Data & Analytics', 'Communication', 'Education & Research', 'Security', 'Finance',
